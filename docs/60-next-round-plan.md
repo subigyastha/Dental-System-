@@ -188,3 +188,19 @@ Rules for parallel work:
 - Each session touches only its files.
 - S2 does not touch the appointment details panel; S5 moves it out of `reservations-page.tsx` after S2 merges.
 - Every session runs typecheck, lint, the web test suites and the build before handing back, and keeps tenant, booking-idempotency and clinical invariants.
+
+## 5. Wave 4: what's left and what can run in parallel (2026-12-10)
+
+**Session rule (owner):** compact a side session before giving it new work; otherwise start a fresh session with a short brief.
+
+| # | Work | Owns (files) | Parallel? |
+|---|---|---|---|
+| W1 | **Booking leftovers:** edit-form redesign (doc 61 Form 2: procedure chips, client on top, one footer); remove Priority from the confirm page; wire "Move that one here" | `appointment-booking-modal.tsx`, `guided-quick-book-flow.tsx`, `quick-book-surface.tsx` | Yes |
+| W2 | **Visit record at Complete** (study 55 step 4): procedure, notes, payment and next follow-up in one sheet; the Complete step gains the visit note and payment | `appointment-detail-drawer.tsx`, visit-report parts of `patient-detail-page.tsx`, API visit reports | Yes |
+| W3 | **Navigation and Today screen** (step 2): five items (Today · Schedule · + · Follow-ups · Clients), Settings in the profile menu, Today built from existing data | `workspace-shell.tsx`, `mobile-workspace-nav.tsx`, `dashboard-page.tsx`, routes | Yes |
+| W4 | **Staff setup** (step 6, part): name, phone or email, role (Doctor / Reception / Admin), working-hours row for doctors | `staff-page.tsx`, API staff | Yes |
+| W5 | **Booking requests and quick add** (step 5): `BookingRequest` record (migration), Requests list, phone match, Confirm opens booking via `openQuickBook`, Suggest time | new requests module and page; no edits to booking files | After W1 and W3 (needs the nav item and the final booking form) |
+| W6 | **Check here:** browser walk of what isn't checked yet: same-day follow-up presets, Cancel/No-show "What next?", module switches, phone layout | none (read-only) | Yes, in this session |
+| — | Later: website request form (step 7, after W5); consent-to-message switch (with the WhatsApp session); server closes the follow-up on booking (A7) | | |
+
+**Proposed start:** W1–W4 as four fresh sessions in their own worktrees from `codex/ui-refresh`, while this session does W6. Then W5, then a merge and full check. Four sessions at once hit the usage limit last time, so running two at a time (W1 + W2, then W3 + W4) is the safer option.
