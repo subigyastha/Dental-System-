@@ -7,14 +7,14 @@ Date: 2026-12-10. Design only, no app code. Boards: "Forms round" rows on the [c
 - Drawer 520px on ≥640px; full-width bottom sheet (92% height) on phones.
 - Order: client card on top, then the fields, then **one sticky footer** with the summary line and every button.
 - One filled button per footer. Selection is soft blue (`--accent-soft`, blue border), never black.
-- Phone: 48px targets, 16px inputs; text never under 13px (11px "Past" label inside a time button is the only exception — see open questions).
+- Phone: 48px targets, 16px inputs; text never under 13px.
 - Amber = warning and past times; red = error, late, cancel.
 - Undo over confirmations, except the owner's required past-booking confirm.
 
 ## Form 1 · Booking
 
 - **Fields:** client (prefilled, or search by name/phone with "+ New client" and match review), doctor (segment), procedure (service chips with length + Other with name box), duration (− / + in 15 min steps, from 15 min; service fills it), date (Today, Tomorrow, next day, Pick date… AD/BS), time (Morning / Afternoon groups), notes (optional). No priority.
-- **Times:** free times in white; past times muted amber, dashed, "Past" label, still selectable (→ Form 5). Picking a time holds it; strip shows "14:00 is held for you · 4:32".
+- **Times:** free times in white; past times muted amber fill with a dashed amber border, no label (owner: colour only; screen readers hear "past"), still selectable (→ Form 5). Picking a time holds it; strip shows "14:00 is held for you · 4:32".
 - **Footer:** "Thu 10 Dec · 14:00–14:45 · Dr. Sharma / Filling · client" + Cancel, **Book** (disabled until client + time).
 - **States/errors:** hold ended (amber, pick again); time taken on Book (red, times refresh, nothing booked); no free time (grey strip with next free time + Show); network error keeps the request id; changing doctor/length/date reloads times and releases a hold that no longer fits; closing with changes asks "Discard this booking?".
 
@@ -31,7 +31,12 @@ Date: 2026-12-10. Design only, no app code. Boards: "Forms round" rows on the [c
 - **Details:** client (with Call) → status chip → When, Doctor, Procedure, Notes, Payment, Next step.
 - **Footer:** ⋯ More (Reschedule, Cancel, No-show, Archive), Edit, and the one status action filled (Confirm / Check in / Complete). Cancel and No-show only before check-in (server rule: CheckedIn → only InProgress/Completed).
 - **Complete** opens "Next follow-up" in the same drawer, required: Follow-up call (1 week, 2 weeks, 1 month default, 3 months, 6 months, Pick date; reason chips; optional note), **Book now**, or **No follow-up** (reason chips). Second **Complete** saves.
-- **Undo:** toast "Completed · call on Thu 7 Jan · Undo" for 10 s. The server has no Completed → back transition, so the app waits 10 s before sending; closing the drawer or page sends at once. No server change.
+- **Undo (delayed send):** the server cannot move an appointment back out of Completed, so Undo is done in the app:
+  1. Pressing Complete shows the visit as Completed at once, with a toast "Completed · call on Thu 7 Jan · Undo" and a 10 s countdown. Nothing is sent yet.
+  2. Undo inside 10 s: the drawer goes back to Checked in with the chosen next step still filled in. Nothing was saved, so nothing to reverse.
+  3. After 10 s, or as soon as the drawer closes, another appointment opens or the page is hidden/closed, the app sends Complete and then the follow-up step (same request ids, so a retry never doubles).
+  4. If the send fails, an amber strip says "Not completed yet. Try again" and the visit stays Checked in.
+  - Risk: a crash or lost power inside the 10 s window loses the Complete; staff see the visit still Checked in and press Complete again.
 - **Cancel / No-show:** reason chips, then "What next?" (Rebook now, Call later with presets, No follow-up). Red filled button.
 - **Errors:** "Refresh before updating" on conflict; if the follow-up save fails after Complete → amber "Visit completed; follow-up not saved. Try again."
 
@@ -39,7 +44,9 @@ Date: 2026-12-10. Design only, no app code. Boards: "Forms round" rows on the [c
 
 - **Row:** one visible button **Book**; the whole row opens the log drawer; ⋯ for History. Late due dates in red words ("8 Dec · late").
 - **Log drawer:** client + tap-to-call on top; **Answered / No answer** (56px); note chips per outcome (will book, doing well, will call back, not interested / ringing, switched off, busy, wrong number) + free note; next date presets (Answered → 1 week, No answer → tomorrow), required.
-- **Footer:** Cancel, Save, **Save and book** (Answered only). Save and book saves the call and next date, then opens Form 1 with client and last doctor filled.
+- **Footer:** Cancel, Save, **Save and book** (Answered only).
+- **Save and book:** saves the call with the follow-up still open and due today, then opens Form 1 with client and last doctor filled. The follow-up closes as "Booked" only when the booking is confirmed; abandoned → late (red) tomorrow. Same rule as Book now on Complete.
+- **Outcomes, simplest form:** keep two buttons (Answered / No answer, today's `reached` / `no_answer`). Busy-call back, Switched off (unreachable) and Wrong number are No answer note chips, saved as the note. No database change. Wrong number also shows "Update phone".
 - **Errors:** red "Couldn't save" strip, retry with the same request id.
 
 ## Form 5 · Past booking (plan §3a)
@@ -52,19 +59,20 @@ Date: 2026-12-10. Design only, no app code. Boards: "Forms round" rows on the [c
 ## Flows end to end
 
 - **Booking → visit → follow-up → booking:** Form 1 Book → schedule → details (Form 3) Check in → Complete → Next follow-up (call in 1 month) → Undo window → follow-up row appears on the due date → row click → Form 4 Answered "will book" → Save and book → Form 1 prefilled → Book. Staff then close the follow-up (A7 would automate).
-- **Book now** on Complete opens Form 1 prefilled; if abandoned, the visit stays completed with no next step → the drawer returns to the Next follow-up step (open question 3).
+- **Book now** on Complete: the visit is completed and a "Book next visit" follow-up is kept open, due today; then Form 1 opens prefilled. When the booking is confirmed the app closes that follow-up as "Booked" (existing close action). If booking is abandoned the follow-up stays open; from tomorrow it is late and shows in red on the follow-up list and Today, so nobody is lost.
 - **Past booking:** Form 1 past time (or empty past slot on day grid) → confirm → outcome → (Completed: Next follow-up) → saved with "Logged later".
 
 ## Server changes
 
-- **Needed:** past times flagged and the log-past action (S6). Nothing else.
+- **Needed:** past times flagged and the log-past action (S6), with a 30-day limit. Nothing else.
 - Undo uses a 10 s delayed send; No follow-up stores its reason in the complete note and closes any open follow-up (existing PATCH).
-- Optional: A7 booking closes the follow-up.
+- "Closes as Booked after booking" is two calls from the app (book, then close). Optional later: A7 does both in one server transaction.
+- Contact outcomes: no migration (chips map to `no_answer`).
 
-## Open questions for the owner
+## Owner decisions (2026-12-10)
 
-1. Undo by delayed send (10 s) is acceptable?
-2. "Past" label at 11px inside time buttons, or drop it and rely on colour + dashed border + screen-reader text?
-3. Book now on Complete: require the booking, or fall back to a call in 1 week if booking is abandoned?
-4. Contact note: keep Answered / No answer now, or move to the 5 outcomes from the automation decisions (needs a migration)?
-5. Past-booking day limit: 30 days?
+1. Undo by delayed send: explained above; to confirm.
+2. Past times: colour only, no label.
+3. Book now / Save and book: follow-up stays open, due today, and closes only after the booking is made; an unfinished one shows late.
+4. Contact outcomes: simplest way, no database change (chips under No answer).
+5. Past bookings: up to 30 days back.
