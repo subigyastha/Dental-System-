@@ -241,7 +241,7 @@ function CorrectionChoice({
       aria-pressed={active}
       className={`min-h-20 rounded-lg border p-3 text-left ${
         active
-          ? "border-[var(--accent)] bg-[var(--accent-soft)]"
+          ? "border-[var(--selected-border)] bg-[var(--accent-soft)]"
           : "border-[var(--border)] bg-white"
       }`}
       onClick={onClick}

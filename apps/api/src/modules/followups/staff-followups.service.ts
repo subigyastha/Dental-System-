@@ -45,16 +45,16 @@ export class StaffFollowupsService {
     if (dto.action === "log" && !["reached", "no_answer"].includes(dto.result ?? "")) throw new BadRequestException("Choose whether you spoke to the client");
     const due = dto.dueAtIso ? new Date(dto.dueAtIso) : null;
     if (dto.action === "schedule" && (!due || Number.isNaN(due.getTime()))) throw new BadRequestException("Choose a valid follow-up date");
-    if (dto.action === "log" && (dto.dueAtIso || dto.reason)) throw new BadRequestException("Schedule the next contact separately");
+    if (dto.action === "log" && dto.reason) throw new BadRequestException("Put the note in the contact response");
+    if (dto.action === "log" && due && Number.isNaN(due.getTime())) throw new BadRequestException("Choose a valid next follow-up date");
     if (dto.action === "schedule" && dto.result) throw new BadRequestException("Scheduling is not a contact attempt");
     if (dto.channel && !["call", "whatsapp", "sms", "email", "in_person", "other", "unknown"].includes(dto.channel)) throw new BadRequestException("Choose a supported contact method");
     if (dto.direction && !["inbound", "outbound"].includes(dto.direction)) throw new BadRequestException("Choose inbound or outbound contact");
     if (dto.action === "schedule" && (dto.channel || dto.direction || dto.responseText || dto.occurredAtIso)) throw new BadRequestException("Record actual contact details when logging a follow-up");
-    if (dto.action === "log" && dto.dateOnly !== undefined) throw new BadRequestException("Date-only precision belongs to a scheduled reminder");
+    if (dto.action === "log" && dto.dateOnly !== undefined && !dto.dueAtIso) throw new BadRequestException("Date-only precision needs a next follow-up date");
     const occurredAt = dto.occurredAtIso ? new Date(dto.occurredAtIso) : null;
     if (occurredAt && (!/T.*(?:Z|[+-]\d{2}:\d{2})$/.test(dto.occurredAtIso!) || Number.isNaN(occurredAt.getTime()) || occurredAt > new Date())) throw new BadRequestException("Contact time must include a timezone and be a valid past or current time");
     if ((dto.responseText?.trim().length ?? 0) > 2000) throw new BadRequestException("Keep the response within 2000 characters");
-    if (dto.result === "no_answer" && dto.responseText?.trim()) throw new BadRequestException("An unanswered attempt cannot contain a client response");
     const payload = { action: dto.action, appointmentId: dto.appointmentId ?? null, taskId: dto.taskId ?? null,
       result: dto.result ?? null, dueAtIso: dto.dueAtIso ?? null, dateOnly: dto.dateOnly ?? false, reason: dto.reason?.trim() || null,
       channel: dto.action === "log" ? dto.channel ?? "unknown" : null, direction: dto.action === "log" ? dto.direction ?? "outbound" : null,
@@ -75,7 +75,7 @@ export class StaffFollowupsService {
         return { ok: true };
       }
       const now = new Date();
-      if (dto.action === "schedule" && (dto.dateOnly ? adDateKeyInTimeZone(due!) < adDateKeyInTimeZone(now) || due!.toISOString() !== new Date(adDateKeyInTimeZone(due!) + "T00:00:00+05:45").toISOString() : due! <= now)) throw new BadRequestException("Choose today or a future date; a specific time must be in the future");
+      if (due && (dto.dateOnly ? adDateKeyInTimeZone(due!) < adDateKeyInTimeZone(now) || due!.toISOString() !== new Date(adDateKeyInTimeZone(due!) + "T00:00:00+05:45").toISOString() : due! <= now)) throw new BadRequestException("Choose today or a future date; a specific time must be in the future");
       let taskId = dto.taskId ?? null;
       let contactAppointmentId = visit?.id ?? null;
       if (taskId) {
@@ -87,12 +87,13 @@ export class StaffFollowupsService {
         if (dto.appointmentId && task.appointmentId !== dto.appointmentId) throw new BadRequestException("This reminder belongs to a different visit");
         if (task.status === "Done" || task.updatedAt.toISOString() !== dto.expectedUpdatedAtIso) throw new ConflictException("This reminder has changed. Close and reopen it before saving");
         const changed = await tx.followUpTask.updateMany({ where: { id: taskId, organizationId: actor.organizationId, updatedAt: task.updatedAt }, data: {
-          status: dto.action === "schedule" ? "Open" : dto.result === "reached" && task.status !== "Blocked" ? "Done" : task.status,
-          ...(dto.action === "schedule" ? { dueAt: due!, dateOnly: dto.dateOnly ?? false, nextAction: payload.reason || task.nextAction } : {}),
+          // A logged contact with a next date keeps the one reminder open at the new date (one next step per client).
+          status: dto.action === "schedule" ? "Open" : due ? (task.status === "Blocked" ? "Blocked" : "Open") : dto.result === "reached" && task.status !== "Blocked" ? "Done" : task.status,
+          ...(dto.action === "schedule" || due ? { dueAt: due!, dateOnly: dto.dateOnly ?? false, nextAction: payload.reason || task.nextAction } : {}),
           updatedAt: new Date(Math.max(now.getTime(), task.updatedAt.getTime() + 1)),
         } });
         if (changed.count !== 1) throw new ConflictException("This reminder has changed. Refresh before saving");
-      } else if (dto.action === "schedule") {
+      } else if (dto.action === "schedule" || due) {
         const created = await tx.followUpTask.create({ data: { organizationId: actor.organizationId, customerId, appointmentId: visit?.id ?? null,
           ownerId: visit?.providerId ?? null, type: visit ? "TreatmentContinuation" : "Reminder", status: "Open", priority: "Normal", dueAt: due!, dateOnly: dto.dateOnly ?? false,
           summary: visit ? `Check-in: ${visit.customProcedureName || visit.services.map(item => item.service.name).join(", ") || "completed visit"}` : "Client check-in",
@@ -100,14 +101,17 @@ export class StaffFollowupsService {
       }
       const contact = dto.action === "log" ? await tx.communicationLog.create({ data: {
         organizationId: actor.organizationId, customerId, appointmentId: contactAppointmentId, followUpTaskId: taskId,
-        purpose: "follow_up", source: "manual", channel: payload.channel!, direction: payload.direction!, result: dto.result!, responseText: payload.responseText,
+        purpose: "follow_up", source: "manual", channel: payload.channel!, direction: payload.direction!, result: dto.result!,
+        // A missed call has no client reply; its note is the staff's own note (shown in history as note).
+        responseText: dto.result === "no_answer" ? null : payload.responseText,
+        ...(dto.result === "no_answer" && payload.responseText ? { metadata: { staffNote: payload.responseText } } : {}),
         summary: dto.result === "reached" ? "Spoke to client" : "No answer", occurredAt: occurredAt ?? now, recordedAt: now,
         recordedByUserId: actor.id, requestId: dto.requestId,
       }, select: { id: true } }) : null;
       if (dto.taskId) await tx.auditLog.create({ data: { organizationId: actor.organizationId, actorId: actor.id, entityType: "follow_up", entityId: taskId!,
         action: dto.action === "schedule" ? "rescheduled" : "response_logged", description: dto.action === "schedule" ? "Staff changed the follow-up date" : dto.result === "reached" ? "Spoke to client" : "No answer",
         newValue: { response: dto.action === "schedule" ? "reschedule" : dto.result!, note: payload.responseText, communicationId: contact?.id ?? null,
-          nextContactAtIso: dto.action === "schedule" ? due!.toISOString() : null } } });
+          nextContactAtIso: due ? due.toISOString() : null } } });
       await tx.auditLog.create({ data: { organizationId: actor.organizationId, actorId: actor.id, entityType: "client_contact", entityId: customerId,
         action: dto.action === "log" ? "contact_logged" : "followup_scheduled", description: dto.action === "schedule" ? "Staff scheduled a follow-up" : dto.result === "reached" ? "Spoke to client" : "No answer",
         newValue: { requestId: dto.requestId, payload, appointmentId: contactAppointmentId, taskId, result: dto.result ?? null, communicationId: contact?.id ?? null } } });

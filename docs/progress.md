@@ -1,24 +1,20 @@
 # Current progress
 
-Updated: 2026-10-18. Latest release [PR #8](https://github.com/subigyastha/Dental-System-/pull/8), 0918d48; workflow release [PR #7](https://github.com/subigyastha/Dental-System-/pull/7). Local main and Render/Vercel production match 0918d48. Free plans retained.
+Updated: 2026-12-10. Latest release [PR #9](https://github.com/subigyastha/Dental-System-/pull/9), e60f3c1. Local main and Render/Vercel production match e60f3c1. Free plans retained.
 
 ## Current slice
 
-User confirmed the PWA schedule-loading fix works. Current slice: mobile scroll layout. Heading/date/filter/view controls scroll away; Day pins provider context, Week pins synchronized day headers with one page scroll, Month pins month/weekdays only within the calendar. Workspace header measured for sticky offsets. No domain/API/schema changes. [Layout/evidence](52-mobile-schedule-scroll.md).
+Core workflow focus: production narrows to booking → client → visit record → follow-up on mobile and desktop. Finance, inventory, archive and my schedule to be hidden via per-clinic module switches; requests need staff confirmation. Plan and build order: [workflow study](55-core-workflow-study.md). Automation: [channels](53-automation-reminders-study.md), [notification engine](54-notification-engine-plan.md). Design references: [canvas](https://claude.ai/artifact/TmKFWJey743tCuKPz1rufC) (v4 = current shell) and [UI requirements](56-ui-requirements-and-styles.md).
 
-Local UI 69 passed; types/lint/format/whitespace/webpack build passed. Interactive synthetic Edge checks: all three views at 320/390/767px; horizontal sync both directions, provider selection, month release and desktop 70vh behavior passed. CI/release pending; physical PWA acceptance remains.
-Released staff-directed follow-up logging/scheduling, Table/Status board, shared client table, calendar AD/BS navigation and booking date limits, client histories and visit payments. Tenant/auth, booking idempotency and billing permissions remain. [Workflow](41-staff-directed-followups.md), [model](43-followup-data-model.md), [UI/payments](44-followup-ui-and-visit-payments.md), [follow-up table](47-followup-table-and-status-board.md), [client table](48-client-directory-shared-table.md).
+Owner chose to improve the current UI in place. [Current UI audit](57-current-ui-audit.md) lists text-size and structure fixes per workflow in four batches: shared sizes → navigation → screen tidy → visit/follow-up behaviour. Batch 1 done: root font restored from 14px to 16px; small text, buttons, inputs and status colours raised. Then applied a monochrome [design system](58-design-system.md): greys for structure, blue only for actions, colour kept for status, alerts and doctors; Schedule toolbar simplified. [UX interaction study](59-ux-interaction-study.md) walked every workflow at 1280/390px: top problems are one doctor visible in desktop Schedule, 144 empty-slot cards on phone Schedule, one-click Complete with no visit record or next step, a follow-up log with no note or next step, tall follow-up rows, and Follow-ups/Clients buried under More on phone. Phone redesign boards (M5) on canvas. Then, per owner (no new flows, only fonts and clutter): follow-up log reduced to Answered/No answer with note, next date and preset buttons in one save (API `log` accepts the next date; no-answer note kept as staff note); follow-up rows compacted; booking and appointment panel decluttered ([study §7](59-ux-interaction-study.md)). API v1 172 tests passed; save checked in local clinic. Nothing committed. Schedule fixed ([study §8](59-ux-interaction-study.md)). Then per owner: colour back for selection/warnings (soft blue, amber, red; no black), Soulful tables (framed, 56px rows, ⋯ row menu, one-line toolbar), drawers fixed at 520px ([design §6](58-design-system.md)); booking form simplified and Save-and-book from follow-ups ([study §9](59-ux-interaction-study.md)). Web tests, typecheck, lint, build exit 0. Planned: multi-procedure booking and booking closing the follow-up (server). Next: phone bottom bar, then visit record.
 
-Free-plan improvements: one coalesced sign-in wake request, 60-second sign-in/initial bootstrap deadlines, grouped follow-up status counts and API revision metadata. Render SUPABASE_POOL_MODE=session replaces transaction pooling on the existing database. No recurring keep-alive, paid plan or region migration. [Release evidence](50-free-plan-performance-release.md).
+Earlier releases (follow-ups, client table, calendar, visit payments, mobile schedule scroll, free-plan latency) are described in docs [41](41-staff-directed-followups.md)–[52](52-mobile-schedule-scroll.md) and the [developer handbook](workflow-system-developer-handbook.html).
 
 ## Verified
 
-- [Release CI](https://github.com/subigyastha/Dental-System-/actions/runs/38935475067): 436 passed, zero failures/skips. Fresh migration rehearsal, authenticated/cross-tenant HTTP, booking/client/finance transactions, types, lint, boundary/routes/secrets, dependency audit and standard Linux builds passed.
-- Local Node 24: 432 passed, zero failures, one HTTP test skipped. Isolated attempt could not connect to stopped local PostgreSQL. API and webpack web production builds passed; Windows Turbopack child-process startup failed. Evidence: `.codex-temp/release-20261016-*.log`.
-- Production migration 28 applied; all nine follow-up columns confirmed. All four existing reminders retained ids/statuses/dates; communication count preserved. No schema push. Existing index naming/provider-slot-default drift remains outside this release.
-- Render confirmed Free/Singapore; Supabase pooler Tokyo. Both hosting deployments succeeded at application merge SHA; public API revision matched. Twelve public post-release probes returned 200; four protected endpoints denied anonymous access with 401.
-- Warm Nest SELECT 1 processing approximately 366ms before versus 73ms after session pooling (80% lower). Direct readiness 469–475ms before versus 163–184ms warm after. Small samples, not authenticated page p95. Raw `.codex-temp/production-latency-after-20261016.json`.
-- Prior browser evidence: 42 client-table, 39 follow-up and 117 calendar assertions across desktop/narrow widths.
+- [Release CI](https://github.com/subigyastha/Dental-System-/actions/runs/38935475067): 436 passed, zero failures/skips. PR #9 CI 441 passed.
+- Backend review (2026-11-15): 256 API tests passed, four skipped without disposable PostgreSQL. Open: stale schedule settings after in-flight invalidation; confirm last-visit regression and chart-version race. [Logs](../.codex-temp/).
+- Production migration 28 applied; hosting matched the merge SHA; public probes 200, protected endpoints 401. [Evidence](50-free-plan-performance-release.md).
 
 ## Remaining
 
@@ -26,4 +22,4 @@ Free-plan improvements: one coalesced sign-in wake request, 60-second sign-in/in
 2. Render idle sleep still applies. Benchmark authenticated page latency and investigate remaining sequential database work; regions remain Singapore/Tokyo.
 3. Staff review historical recalls/clients without completed visits; optional method/client-feedback inputs, messaging, broadcasts, reviews and provider notifications.
 
-Local eye-test database workflow_eye_test_20261009, API 4102/web 3102; PostgreSQL stopped. Launcher `.codex-temp/eye-test-servers.cjs api|web`.
+Local eye-test database workflow_eye_test_20261009 (PostgreSQL 5432); API 4102/web 3102 via `.codex-temp/eye-test-servers.cjs api|web` (API runs from `dist`: rebuild after API edits).

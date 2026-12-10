@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { getPrimaryAppointmentAction } from "@/lib/appointment-workflow";
 import { scheduleLoadErrorMessage } from "@/lib/schedule-day";
-import { buildDayTimeline, replacementCancellationNote, groupScheduleSlots, type ScheduleDisplayGroup } from "@/lib/schedule-display";
+import { buildDayTimeline, replacementCancellationNote, groupScheduleSlots, type ScheduleDisplayGroup, type ScheduleSlot } from "@/lib/schedule-display";
 import {
   CalendarPlus2,
   Check,
@@ -14,7 +14,6 @@ import {
   Eye,
   Filter,
   PencilLine,
-  Search,
   Trash2,
 } from "lucide-react";
 
@@ -584,22 +583,8 @@ export function ReservationsPage({
           ) : undefined}
         />
 
-        <div className="mt-5 rounded-[28px] border border-[var(--border)] bg-[color:rgba(237,247,245,0.75)] p-4 shadow-[0_20px_60px_rgba(15,55,52,0.08)]">
-          <div className="flex flex-wrap items-center gap-4">
-            <label className="relative min-w-[320px] flex-1">
-              <Search className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" size={18} />
-              <input
-                className="h-12 w-full rounded-full border border-[var(--border)] bg-white pl-11 pr-4 text-sm text-[var(--foreground)] outline-none transition focus:border-[var(--accent)]"
-                placeholder="Quick search appointments or Clients..."
-                type="search"
-              />
-            </label>
-            <div className="rounded-full border border-[var(--border)] bg-white px-4 py-2 text-sm text-[var(--text-muted)]">
-              {visibleProviders.length} provider{visibleProviders.length === 1 ? "" : "s"} visible
-            </div>
-          </div>
-
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-4 rounded-[24px] border border-[var(--border)] bg-white px-5 py-4">
+        <div className="mt-5">
+          <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[var(--border)] bg-white px-4 py-3">
             <div className="flex flex-wrap items-center gap-3">
               <DualCalendarDatePicker
                 toolbar
@@ -642,7 +627,7 @@ export function ReservationsPage({
           </div>
         </div>
 
-        <div className="mt-5 grid gap-5 xl:grid-cols-[minmax(0,1.9fr)_320px]">
+        <div className={"mt-5 grid gap-5 " + (calendarView === "day" ? "2xl:grid-cols-[minmax(0,1fr)_320px]" : "xl:grid-cols-[minmax(0,1.9fr)_320px]")}>
           <div className="min-w-0 space-y-5">
             {calendarView === "day" ? (
               <DayGridPanel
@@ -1002,7 +987,7 @@ export function MobileReservationsView({
                   aria-pressed={selectedProviderId === "all"}
                   className={`shrink-0 rounded-full px-4 py-2 text-sm font-medium ${
                     selectedProviderId === "all"
-                      ? "bg-[var(--accent)] text-white"
+                      ? "bg-[var(--accent-soft)] text-[var(--selected-text)] font-semibold"
                       : "bg-[var(--surface-muted)] text-[var(--text-muted)]"
                   }`}
                   onClick={() => setSelectedProviderId("all")}
@@ -1015,7 +1000,7 @@ export function MobileReservationsView({
                     aria-pressed={selectedProviderId === provider.id}
                     className={`shrink-0 rounded-full px-4 py-2 text-sm font-medium ${
                       selectedProviderId === provider.id
-                        ? "bg-[var(--accent)] text-white"
+                        ? "bg-[var(--accent-soft)] text-[var(--selected-text)] font-semibold"
                         : "bg-[var(--surface-muted)] text-[var(--text-muted)]"
                     }`}
                     key={provider.id}
@@ -1138,7 +1123,7 @@ function ViewToggle({
           aria-pressed={current === view}
           className={`min-h-11 flex-1 rounded-xl px-4 py-2 text-sm font-medium transition ${
             current === view
-              ? "bg-white text-[var(--foreground)] shadow-sm"
+              ? "bg-[var(--accent-soft)] text-[var(--selected-text)] font-semibold shadow-sm"
               : "text-[var(--text-muted)]"
           }`}
           key={view}
@@ -1165,7 +1150,7 @@ function DateShortcutButton({
     <button
       className={`rounded-md border px-3 py-1.5 text-sm transition ${
         active
-          ? "border-[var(--accent)] bg-white text-[var(--foreground)]"
+          ? "border-[var(--selected-border)] bg-[var(--accent-soft)] text-[var(--selected-text)]"
           : "border-[var(--border)] bg-[var(--surface-muted)] text-[var(--text-muted)]"
       }`}
       onClick={onClick}
@@ -1200,7 +1185,7 @@ function ScheduleFiltersRail({
       {!visibleProviderScope ? (
         <Panel title="Filters">
           <div className="space-y-4 p-4">
-            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.14em] text-[var(--text-muted)]">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-muted)]">
               <Filter size={14} />
               Providers
             </div>
@@ -1263,7 +1248,7 @@ function ProviderFilterRow({
     <button
       className={`flex w-full items-center gap-3 rounded-xl border px-3 py-3 text-left transition ${
         active
-          ? "border-[var(--accent)] bg-[var(--surface-muted)]"
+          ? "border-[var(--selected-border)] bg-[var(--accent-soft)]"
           : "border-[var(--border)] bg-white hover:bg-[var(--surface-muted)]"
       }`}
       onClick={onClick}
@@ -1319,7 +1304,7 @@ function WeekInsightRail({
               <div className="mt-2 flex flex-wrap gap-1.5">
                 {(summary?.providers ?? []).slice(0, 4).map((provider) => (
                   <span
-                    className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium"
+                    className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[12px] font-medium"
                     key={`${dateKey}-${provider.providerId}`}
                     style={{ backgroundColor: `${provider.color}18`, color: provider.color }}
                   >
@@ -1394,7 +1379,7 @@ export function WeekPanel({
                     onClick={() => onOpenDay(dateKey)}
                     type="button"
                   >
-                    <div className="text-xs font-semibold uppercase tracking-[0.12em] text-[var(--text-muted)]">
+                    <div className="text-xs font-semibold text-[var(--text-muted)]">
                       {formatShortWeekday(dateKey)}
                     </div>
                     <div className="mt-1 text-2xl font-semibold text-[var(--foreground)]">
@@ -1406,7 +1391,7 @@ export function WeekPanel({
                     <div className="mt-3 flex flex-wrap gap-1.5">
                       {(summary?.providers ?? []).slice(0, 3).map((provider) => (
                         <span
-                          className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium"
+                          className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[12px] font-medium"
                           key={`${dateKey}-${provider.providerId}`}
                           style={{ backgroundColor: `${provider.color}16`, color: provider.color }}
                         >
@@ -1446,7 +1431,6 @@ export function WeekPanel({
                                 {appointment.provider?.name ?? "Provider"}
                               </span>
                               <StatusPill status={appointment.status} />
-                              {appointment.status === "Cancelled" ? <span className="text-xs text-red-700">{appointment.cancellationReason || "Reason not recorded"}</span> : null}
                             </div>
                           </button>
                         );
@@ -1516,13 +1500,10 @@ function DayGridPanel({
   scheduleGrid: ProviderDayScheduleGrid | null;
 }) {
   return (
-    <Panel title="Day view">
-      <div className="border-b border-[var(--border)] bg-[var(--surface-muted)] px-5 py-5">
+    <Panel className="overflow-clip!" title="Day view">
+      <div className="border-b border-[var(--border)] bg-[var(--surface-muted)] px-5 py-3">
         <div className="flex items-start justify-between gap-4">
           <div><div className="mb-1 text-sm font-semibold">{formatShortWeekday(dateKey)}</div><AppointmentDateHeader adDateKey={dateKey} mode={calendarMode} /></div>
-          <div className="rounded-full border border-[var(--border)] bg-white px-3 py-1.5 text-xs font-medium text-[var(--text-muted)]">
-            Provider-based Client board
-          </div>
         </div>
       </div>
       {isLoading ? (
@@ -1663,13 +1644,13 @@ export function MonthPanel({
                     onClick={() => onDaySelect(cell.adDateKey)}
                     type="button"
                   >
-                    <span className="absolute right-1 top-1 text-[10px] text-[var(--text-muted)] sm:right-3 sm:top-2 sm:text-xs">
+                    <span className="absolute right-1 top-1 text-[12px] text-[var(--text-muted)] sm:right-3 sm:top-2 sm:text-xs">
                       {calendarMode === "BS"
                         ? cell.dual.adDay
                         : cell.dual.bsDay}
                     </span>
                     <span
-                      className={`inline-flex size-8 items-center justify-center rounded-full text-xl font-semibold tabular-nums sm:size-10 sm:text-2xl ${current ? "bg-[var(--accent)] text-white" : !cell.inCurrentMonth ? "text-slate-400" : index % 7 === 0 || index % 7 === 6 ? "text-red-700" : "text-[var(--foreground)]"}`}
+                      className={`inline-flex size-8 items-center justify-center rounded-full text-xl font-semibold tabular-nums sm:size-10 sm:text-2xl ${current ? "bg-[var(--accent-soft)] text-[var(--selected-text)] font-semibold" : !cell.inCurrentMonth ? "text-slate-400" : index % 7 === 0 || index % 7 === 6 ? "text-red-700" : "text-[var(--foreground)]"}`}
                     >
                       {calendarMode === "BS"
                         ? cell.dual.bsDay
@@ -1688,7 +1669,7 @@ export function MonthPanel({
                         ))}
                     </span>
                     {count > 0 ? (
-                      <span className="mt-1 block text-[10px] font-medium text-[var(--text-muted)] sm:text-xs">
+                      <span className="mt-1 block text-[12px] font-medium text-[var(--text-muted)] sm:text-xs">
                         <span className="sm:hidden">{count}</span>
                         <span className="hidden sm:inline">
                           {count} appt{count === 1 ? "" : "s"}
@@ -1718,7 +1699,7 @@ export function MonthPanel({
             adDateKey={selectedDate}
             mode={calendarMode}
             primaryClassName="text-xs font-semibold"
-            secondaryClassName="text-[11px]"
+            secondaryClassName="text-[12px]"
           />
         </div>
         <button
@@ -1840,7 +1821,6 @@ function DayListPanel({
                 </div>
               </div>
               <StatusPill status={appointment.status} />
-                              {appointment.status === "Cancelled" ? <span className="text-xs text-red-700">{appointment.cancellationReason || "Reason not recorded"}</span> : null}
             </button>
           ))
         ) : (
@@ -1897,29 +1877,44 @@ export const ScheduleGridTable = memo(function ScheduleGridTable({
       column: 2 + layouts.slice(0, index).reduce((count, previous) => count + previous.laneCount + 1, 0),
     }));
   }, [scheduleGrid.providers, scheduleGrid.date, appointmentById, slotStarts]);
+  // When every doctor fits the panel width, let the page scroll (one scroll, header sticks under the top bar).
+  // Many doctors or many overlapping lanes still get their own scroll box.
+  const minGridWidth = 64 + layouts.reduce((total, layout) => total + layout.laneCount * 150 + 36, 0);
+  const frameRef = useRef<HTMLDivElement>(null);
+  const [frameWidth, setFrameWidth] = useState(0);
+  useEffect(() => {
+    const frame = frameRef.current;
+    if (!frame || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => setFrameWidth(Math.floor(entry.contentRect.width)));
+    observer.observe(frame);
+    return () => observer.disconnect();
+  }, []);
+  const fitsWidth = frameWidth > 0 && minGridWidth <= frameWidth;
+  const headerTop = fitsWidth ? "top-[calc(var(--workspace-header-height,69px)+env(safe-area-inset-top))]" : "top-0";
   return (
     <div
-      className="max-h-[70vh] overflow-auto bg-white [scrollbar-gutter:stable]"
+      className={fitsWidth ? "bg-white" : "max-h-[70vh] overflow-auto bg-white [scrollbar-gutter:stable]"}
       data-testid="day-scroll-container"
+      ref={frameRef}
     >
       <div
-        className="grid min-w-[600px]"
+        className="grid"
         style={{
-          gridTemplateColumns: `80px ${layouts.map((layout) => `repeat(${layout.laneCount}, minmax(220px, 1fr)) 44px`).join(" ")}`,
+          gridTemplateColumns: `64px ${layouts.map((layout) => `repeat(${layout.laneCount}, minmax(150px, 1fr)) 36px`).join(" ")}`,
           gridTemplateRows: slotStarts.length
             ? `auto repeat(${slotStarts.length}, 80px)`
             : "auto",
         }}
       >
         <div
-          className="sticky left-0 top-0 z-30 border-b border-r border-[var(--border)] bg-[var(--surface-muted)] px-3 py-3 text-xs font-semibold text-[var(--text-muted)]"
+          className={`sticky left-0 ${headerTop} z-[15] border-b border-r border-[var(--border)] bg-[var(--surface-muted)] px-3 py-3 text-xs font-semibold text-[var(--text-muted)]`}
           style={{ gridColumn: 1, gridRow: 1 }}
         >
           Time
         </div>
         {layouts.map((layout) => (
           <div
-            className="sticky top-0 z-20 border-b border-r border-[var(--border)] bg-[var(--surface-muted)] px-4 py-3"
+            className={`sticky ${headerTop} z-[14] border-b border-r border-[var(--border)] bg-[var(--surface-muted)] px-4 py-3`}
             key={layout.provider.providerId}
             style={{
               gridColumn: `${layout.column} / span ${layout.laneCount + 1}`,
@@ -1936,7 +1931,7 @@ export const ScheduleGridTable = memo(function ScheduleGridTable({
               </span>
             </div>
             <div className="mt-1 text-xs text-[var(--text-muted)]">
-              {layout.provider.specialty} · + books available time
+              {layout.provider.specialty}
             </div>
           </div>
         ))}
@@ -2136,7 +2131,7 @@ const ScheduleGridCell = memo(function ScheduleGridCell({
           <span className="flex items-center gap-2 text-sm font-semibold text-[var(--foreground)]">
             <span className="truncate">{name}</span>
             {urgent && rowSpan === 1 ? (
-              <span className="shrink-0 text-[11px] text-red-600">Urgent</span>
+              <span className="shrink-0 text-[12px] text-red-600">Urgent</span>
             ) : null}
           </span>
           {rowSpan > 1 ? (
@@ -2144,13 +2139,13 @@ const ScheduleGridCell = memo(function ScheduleGridCell({
               {procedure}
             </span>
           ) : null}
-          <span className="mt-1 block text-[11px] font-medium tabular-nums text-[var(--text-muted)]">
+          <span className="mt-1 block text-[12px] font-medium tabular-nums text-[var(--text-muted)]">
             {range}
             {rowSpan === 1 ? ` · ${status}` : ""}
           </span>
           {rowSpan > 1 ? (
             <span
-              className="mt-2 flex items-center justify-between gap-2 text-[11px] font-medium"
+              className="mt-2 flex items-center justify-between gap-2 text-[12px] font-medium"
               style={{ color }}
             >
               {status}
@@ -2162,13 +2157,13 @@ const ScheduleGridCell = memo(function ScheduleGridCell({
             </span>
           ) : null}
           {appointment?.status === "Cancelled" ? (
-            <span className="mt-0.5 line-clamp-2 text-[11px] text-red-700">
+            <span className="mt-0.5 line-clamp-2 text-[12px] text-red-700">
               {appointment.cancellationReason || "Reason not recorded"}
             </span>
           ) : null}
           {cancellationNote ? (
             <span
-              className="mt-0.5 line-clamp-2 text-[11px] text-red-700"
+              className="mt-0.5 line-clamp-2 text-[12px] text-red-700"
               title={cancellationNote}
             >
               {cancellationNote}
@@ -2185,7 +2180,7 @@ const ScheduleGridCell = memo(function ScheduleGridCell({
               ? "Blocked"
               : "Unavailable"}
           {slot.cancelledSummary ? (
-            <span className="mt-1 block line-clamp-2 text-[11px] text-red-700">
+            <span className="mt-1 block line-clamp-2 text-[12px] text-red-700">
               {cancelledSlotNote(slot)}
             </span>
           ) : null}
@@ -2226,10 +2221,17 @@ export function MobileDayScheduleList({
             provider.providerId,
             scheduleGrid.date,
           ).records.map((record) => record.group);
-          return [...records, ...capacity].map(({ slot }) => ({
-            provider,
-            slot,
-          }));
+          // Back-to-back free slots become one "free" row with time buttons.
+          const gaps: Array<{ provider: typeof provider; slot: ScheduleSlot; free: ScheduleSlot[] }> = [];
+          for (const { slot } of capacity) {
+            const last = gaps.at(-1);
+            if (last && Date.parse(last.free.at(-1)!.endTime) === Date.parse(slot.startTime)) last.free.push(slot);
+            else gaps.push({ provider, slot, free: [slot] });
+          }
+          return [
+            ...records.map(({ slot }) => ({ provider, slot, free: null as ScheduleSlot[] | null })),
+            ...gaps,
+          ];
         })
         .sort((left, right) => {
           const timeDifference =
@@ -2244,6 +2246,7 @@ export function MobileDayScheduleList({
         }),
     [scheduleGrid.providers, scheduleGrid.date, appointmentById],
   );
+  const [openGaps, setOpenGaps] = useState<Set<string>>(() => new Set());
 
   return (
     <div className="p-4">
@@ -2262,7 +2265,30 @@ export function MobileDayScheduleList({
         ))}
       </div>
       <div className="relative space-y-2 before:absolute before:bottom-4 before:left-[3.15rem] before:top-4 before:w-px before:bg-[var(--border)]">
-        {timeline.map(({ provider, slot }) => {
+        {timeline.map(({ provider, slot, free }) => {
+          if (free) {
+            const key = `${provider.providerId}-${slot.startTime}`;
+            const canBook = !lockedProviderId || lockedProviderId === provider.providerId;
+            const open = openGaps.has(key);
+            const shown = open ? free : free.slice(0, 8);
+            return (
+              <div className="relative grid grid-cols-[3.35rem_minmax(0,1fr)] gap-3" key={`free-${key}`}>
+                <time className="pt-3 text-xs font-semibold tabular-nums text-[var(--text-muted)]">{formatClockLabel(slot.startTime)}</time>
+                <span aria-hidden="true" className="absolute left-[2.86rem] top-4 size-2.5 rounded-full border-2 border-white" style={{ backgroundColor: provider.providerColor }} />
+                <div className="min-w-0 rounded-xl border border-dashed border-[var(--border)] bg-white px-3 py-2.5" style={{ boxShadow: `inset 3px 0 0 ${provider.providerColor}` }}>
+                  <p className="text-sm font-medium text-[var(--foreground)]">Free {formatClockLabel(slot.startTime)}–{formatClockLabel(free.at(-1)!.endTime)}</p>
+                  <p className="text-xs text-[var(--text-muted)]">{provider.providerName}{canBook ? "" : " · View only"}</p>
+                  {canBook ? <div className="mt-2 flex flex-wrap gap-1.5">
+                    {shown.map(item => <button key={item.startTime} type="button" aria-label={`Book ${provider.providerName} at ${formatClockLabel(item.startTime)}`}
+                      className="min-h-10 rounded-md border border-[var(--border)] px-2.5 text-sm tabular-nums hover:bg-[var(--color-hover)]"
+                      onClick={() => onOpenBooking(provider.providerId, scheduleGrid.date, undefined, item.startTime)}>{formatClockLabel(item.startTime)}</button>)}
+                    {free.length > 8 ? <button type="button" className="min-h-10 px-2 text-sm font-medium text-[var(--foreground)] underline underline-offset-2"
+                      onClick={() => setOpenGaps(current => { const next = new Set(current); if (open) next.delete(key); else next.add(key); return next; })}>{open ? "Less" : `+${free.length - 8} more`}</button> : null}
+                  </div> : null}
+                </div>
+              </div>
+            );
+          }
           const appointmentView = slot.appointmentId
             ? appointmentById.get(slot.appointmentId)
             : undefined;
@@ -2440,7 +2466,6 @@ function AppointmentDetailModal({
   return (
     <Modal
       onClose={onClose}
-      subtitle="Review the visit, move it through the clinic workflow, or change its schedule."
       title="Appointment details"
     >
       <div className="space-y-5">
@@ -2455,7 +2480,6 @@ function AppointmentDetailModal({
               </div>
             </div>
             <StatusPill status={appointment.status} />
-                              {appointment.status === "Cancelled" ? <span className="text-xs text-red-700">{appointment.cancellationReason || "Reason not recorded"}</span> : null}
           </div>
           <div className="mt-3 flex flex-wrap gap-2">
             <PriorityTag priority={appointment.priority} />
@@ -2465,22 +2489,22 @@ function AppointmentDetailModal({
           </div>
         </section>
 
+        {nextAction ? (
+          <Button className="h-12 w-full" disabled={isUpdating} loading={isUpdating} loadingLabel="Updating appointment" onClick={() => void runStatusChange(nextAction.status)}>
+            {nextAction.label}
+          </Button>
+        ) : null}
+
         <section className="grid gap-3 sm:grid-cols-2" aria-label="Appointment information">
-          <AppointmentDetailField label="Date and time">
-            {new Date(appointment.startsAtIso).toLocaleString("en-NP", {
-              dateStyle: "full",
-              timeStyle: "short",
-              timeZone: "Asia/Kathmandu",
-            })}
+          <AppointmentDetailField label="When">
+            {new Date(appointment.startsAtIso).toLocaleDateString("en-NP", { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kathmandu" })}
+            {" · "}{formatClockRange(appointment.startsAtIso, appointment.durationMinutes, appointment.bufferMinutes)}
           </AppointmentDetailField>
           <AppointmentDetailField label="Provider">
             {appointment.provider?.name ?? "Unassigned"}
           </AppointmentDetailField>
-          <AppointmentDetailField label="Reserved time">
-            {formatClockRange(appointment.startsAtIso, appointment.durationMinutes, appointment.bufferMinutes)}
-          </AppointmentDetailField>
           <AppointmentDetailField label="Duration">
-            {appointment.durationMinutes} minutes{appointment.bufferMinutes ? ` + ${appointment.bufferMinutes} minute buffer` : ""}
+            {appointment.durationMinutes} min{appointment.bufferMinutes ? ` + ${appointment.bufferMinutes} min buffer` : ""}
           </AppointmentDetailField>
         </section>
 
@@ -2493,23 +2517,16 @@ function AppointmentDetailModal({
         ) : null}
 
         <section className="grid gap-3 border-t border-[var(--border)] pt-4 sm:grid-cols-[1fr_auto]">
-          {appointment.status === "Completed" ? <div className="space-y-3"><h3 className="text-sm font-semibold">Follow-up</h3><FollowupClientSuggestions appointmentId={appointment.id} /></div> : <p className="text-sm text-[var(--text-muted)]">Log or schedule a post-visit follow-up after completion.</p>}
+          {appointment.status === "Completed" ? <div className="space-y-3"><h3 className="text-sm font-semibold">Follow-up</h3><FollowupClientSuggestions appointmentId={appointment.id} /></div> : <div />}
           <div className="flex items-start"><VisitPaymentButton appointmentId={appointment.id} clientId={appointment.customerId} clientName={appointment.customer?.name ?? "Client"} description={appointment.procedureLabel} /></div>
         </section>
 
-        {nextAction ? (
-          <Button className="h-12 w-full" disabled={isUpdating} loading={isUpdating} loadingLabel="Updating appointment" onClick={() => void runStatusChange(nextAction.status)}>
-            {nextAction.label}
-          </Button>
-        ) : null}
-
         <section>
-          <h3 className="mb-2 text-xs font-semibold uppercase tracking-[0.08em] text-[var(--text-muted)]">Schedule actions</h3>
           <div className="grid grid-cols-2 gap-2">
-            <Button disabled={isUpdating} onClick={onEdit} variant="secondary"><PencilLine size={16} />Edit details</Button>
+            <Button disabled={isUpdating} onClick={onEdit} variant="secondary"><PencilLine size={16} />Edit</Button>
             {["Scheduled", "Confirmed"].includes(appointment.status) ? <Button disabled={isUpdating} onClick={onReschedule} variant="secondary">Reschedule</Button> : null}
             {["Scheduled", "Confirmed"].includes(appointment.status) ? <Button disabled={isUpdating} onClick={() => { setReasonAction("NoShow"); setReason(""); }} variant="ghost">Mark no-show</Button> : null}
-            {["Scheduled", "Confirmed"].includes(appointment.status) ? <Button disabled={isUpdating} onClick={() => { setReasonAction("Cancelled"); setReason(""); }} variant="ghost">Cancel appointment</Button> : null}
+            {["Scheduled", "Confirmed"].includes(appointment.status) ? <Button disabled={isUpdating} onClick={() => { setReasonAction("Cancelled"); setReason(""); }} variant="ghost">Cancel</Button> : null}
           </div>
         </section>
 
@@ -2560,7 +2577,7 @@ function AppointmentDetailModal({
 function AppointmentDetailField({ children, label }: { children: React.ReactNode; label: string }) {
   return (
     <div className="rounded-xl border border-[var(--border)] bg-white p-3">
-      <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--text-muted)]">{label}</div>
+      <div className="text-[12px] font-semibold text-[var(--text-muted)]">{label}</div>
       <div className="mt-1 text-sm font-medium text-[var(--foreground)]">{children}</div>
     </div>
   );

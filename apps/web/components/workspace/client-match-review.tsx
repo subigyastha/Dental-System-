@@ -71,7 +71,7 @@ export function ClientIdentitySummary({
 }) {
   return (
     <div className="flex items-center gap-3">
-      <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--accent-strong)]">
+      <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--ink)]">
         <Users aria-hidden="true" size={17} />
       </span>
       <span>

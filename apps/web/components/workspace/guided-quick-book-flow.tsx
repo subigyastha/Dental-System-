@@ -1,5 +1,6 @@
 "use client";
 
+import { durationLabel } from "@/lib/duration-choices";
 import { CalendarDays, ChevronLeft, Search, UserPlus, Users } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
@@ -63,7 +64,7 @@ const inputClass =
 const choiceClass =
   "min-h-12 rounded-lg border border-[var(--border)] bg-white px-3 py-2 text-left text-sm transition hover:border-[var(--accent)]";
 const selectedChoiceClass =
-  "border-[var(--accent)] bg-[var(--accent-soft)] ring-1 ring-[var(--accent)]";
+  "border-[var(--selected-border)] bg-[var(--accent-soft)] ring-1 ring-[var(--selected-border)]";
 
 export function GuidedQuickBookFlow({
   onBack,
@@ -972,11 +973,10 @@ export function GuidedQuickBookFlow({
       <Drawer
         {...commonDrawer}
         key={step}
-        context="Only the essentials are required. More details can be added from the Client profile."
-        stepLabel="Step 2 · New Client"
+        context="Name and phone are enough."
+        stepLabel="New client"
       >
         <div className="space-y-5">
-          <BackButton disabled={isSaving || isCreatingHold} onClick={quickBook.back} />
           <HoldStatus
             announcement={holdAnnouncement}
             draft={draft}
@@ -1011,12 +1011,10 @@ export function GuidedQuickBookFlow({
       <Drawer
         {...commonDrawer}
         key={step}
-        context={draft.selectedSlotIso ? "Choose a service, then continue with your selected time." : "Choose a provider, service, and time, then continue."}
-        stepLabel={draft.path === "slot-first" ? "Step 1 · Appointment" : "Step 3 · Appointment"}
-        width={draft.path === "slot-first" ? "default" : "wide"}
+        context={draft.selectedSlotIso ? "Choose a service." : "Choose doctor, service and time."}
+        stepLabel="Appointment"
       >
         <div className="space-y-6">
-          <BackButton disabled={isSaving || isCreatingHold} onClick={quickBook.back} />
           <HoldStatus
             announcement={holdAnnouncement}
             draft={draft}
@@ -1057,57 +1055,30 @@ export function GuidedQuickBookFlow({
               ))}
             </div>
           </section>
-          <Field label="Procedure type" required>
-            <select className={inputClass} value={draft.procedureMode ?? "catalog"} disabled={isCreatingHold || Boolean(draft.pendingHold)}
-              onChange={(event) => void updateScheduleSelection({ procedureMode: event.target.value as "catalog" | "custom", serviceId: "", customProcedureName: "", durationMinutes: event.target.value === "custom" ? 30 : undefined })}>
-              <option value="catalog">Catalog procedure</option>
-              <option value="custom">Custom procedure</option>
-            </select>
-          </Field>
-          {isCustomProcedure ? (
-            <Field label="Custom procedure" required>
-              <input className={inputClass} maxLength={120} value={draft.customProcedureName ?? ""} disabled={isCreatingHold || Boolean(draft.pendingHold)}
-                onChange={(event) => void updateScheduleSelection({ customProcedureName: event.target.value })} placeholder="Describe this visit" />
-              <p className="mt-1 text-xs text-[var(--text-muted)]">Saved on this appointment only.</p>
-            </Field>
-          ) : <Field label="Service" required>
-            <select
-              className={inputClass}
-              disabled={isCreatingHold || Boolean(draft.pendingHold)}
-              onChange={(event) =>
-                void updateScheduleSelection({
-                  serviceId: event.target.value,
-                  durationMinutes: undefined,
-                })
-              }
-              value={draft.serviceId}
-            >
-              <option value="">Choose a service</option>
-              {bootstrap.services
-                .filter((service) =>
-                  provider
-                    ? provider.serviceOptions.some((option) => option.serviceId === service.id)
-                    : true,
-                )
-                .map((service) => (
-                  <option key={service.id} value={service.id}>
-                    {service.name} · {service.durationMinutes} min
-                  </option>
-                ))}
-            </select>
-          </Field>}
+          <ProcedurePicker
+            customName={draft.customProcedureName ?? ""}
+            disabled={isCreatingHold || Boolean(draft.pendingHold)}
+            isCustom={isCustomProcedure}
+            onChooseCustom={() => void updateScheduleSelection({ procedureMode: "custom", serviceId: "", durationMinutes: effectiveDuration ?? 30 })}
+            onChooseService={(service) => void updateScheduleSelection({ procedureMode: "catalog", serviceId: service.id, customProcedureName: "", durationMinutes: undefined })}
+            onCustomName={(value) => void updateScheduleSelection({ customProcedureName: value })}
+            selectedServiceId={draft.serviceId}
+            services={bootstrap.services.filter((service) => provider ? provider.serviceOptions.some((option) => option.serviceId === service.id) : true)}
+          />
           <Field label="Duration (minutes)" required>
-            <select className={inputClass}
-              disabled={(!isCustomProcedure && !draft.serviceId) || isCreatingHold || Boolean(draft.pendingHold)}
-              value={effectiveDuration ?? ""}
-              onChange={(event) => void updateScheduleSelection({ durationMinutes: Number(event.target.value) })}>
-              <option value="" disabled>Choose duration</option>
-              {Array.from({ length: 96 }, (_, index) => (index + 1) * 15).map((minutes) => <option key={minutes} value={minutes}>{minutes} minutes</option>)}
-            </select>
-            <p className="mt-1 text-xs text-[var(--text-muted)]">Choose the appointment period in 15-minute increments. Availability includes any required buffer.</p>
-            {!durationValid ? <p role="alert" className="text-sm text-[var(--danger)]">Enter 15–1440 minutes in 15-minute increments.</p> : null}
+            <div className="flex flex-wrap items-center gap-2">
+              <input className={inputClass + " w-28 tabular-nums"} inputMode="numeric" min={15} max={1440} step={15} type="number"
+                disabled={(!isCustomProcedure && !draft.serviceId) || isCreatingHold || Boolean(draft.pendingHold)}
+                value={effectiveDuration ?? ""}
+                onChange={(event) => void updateScheduleSelection({ durationMinutes: event.target.value === "" ? undefined : Number(event.target.value) })} />
+              {[15, 30, 45, 60, 90, 120].map((minutes) => <button key={minutes} type="button" aria-pressed={effectiveDuration === minutes}
+                disabled={(!isCustomProcedure && !draft.serviceId) || isCreatingHold || Boolean(draft.pendingHold)}
+                className={`min-h-10 rounded-full border px-3 text-sm font-medium disabled:opacity-50 ${effectiveDuration === minutes ? "border-[var(--selected-border)] bg-[var(--accent-soft)] text-[var(--selected-text)]" : "border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--color-hover)]"}`}
+                onClick={() => void updateScheduleSelection({ durationMinutes: minutes })}>{durationLabel(minutes)}</button>)}
+            </div>
+            {!durationValid ? <p role="alert" className="text-sm text-[var(--danger)]">Use 15–1440 minutes in steps of 15.</p> : null}
             {!isCustomProcedure && draft.durationMinutes !== undefined ? (
-              <button className="mt-1 min-h-11 text-sm text-[var(--accent)]" disabled={isCreatingHold || Boolean(draft.pendingHold)} type="button" onClick={() => void updateScheduleSelection({ durationMinutes: undefined })}>Use service duration</button>
+              <button className="mt-1 min-h-10 text-sm text-[var(--accent)]" disabled={isCreatingHold || Boolean(draft.pendingHold)} type="button" onClick={() => void updateScheduleSelection({ durationMinutes: undefined })}>Use service duration</button>
             ) : null}
             {durationValid && effectiveDuration && draft.selectedSlotIso ? (
               <p className="mt-1 text-sm">Ends at {new Date(new Date(draft.selectedSlotIso).getTime() + effectiveDuration * 60_000).toLocaleTimeString("en-NP", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Kathmandu" })} · {effectiveDuration} min</p>
@@ -1123,11 +1094,8 @@ export function GuidedQuickBookFlow({
             onModeChange={app.setCalendarMode}
             value={draft.date || app.selectedDate}
           />
-          {draft.path === "slot-first" ? (
-            <PriorityField draft={draft} updateDraft={updateDraft} />
-          ) : null}
           {draft.path === "slot-first" && draft.selectedSlotIso && !draft.hold ? (
-            <div className="rounded-lg border border-[var(--accent)] bg-[var(--accent-soft)] p-3 text-sm">
+            <div className="rounded-lg border border-[var(--selected-border)] bg-[var(--accent-soft)] p-3 text-sm">
               <p className="font-semibold text-[var(--foreground)]">Selected time</p>
               <p className="mt-1 text-[var(--text-muted)]">
                 {new Date(draft.selectedSlotIso).toLocaleString("en-NP", {
@@ -1190,22 +1158,13 @@ export function GuidedQuickBookFlow({
               </p>
             ) : null}
           </section>
-          {draft.path === "client-first" ? (
-            <PriorityField draft={draft} updateDraft={updateDraft} />
-          ) : null}
-          <details className="rounded-lg border border-[var(--border)] p-3">
-            <summary className="cursor-pointer text-sm font-semibold">Optional details</summary>
-            <div className="mt-4 space-y-4">
-              <p className="text-sm text-[var(--text-muted)]">Location: {bootstrap.location.name}</p>
-              <Field label="Notes">
-                <textarea
-                  className={`${inputClass} min-h-24 py-2`}
-                  onChange={(event) => updateDraft({ notes: event.target.value })}
-                  value={draft.notes}
-                />
-              </Field>
-            </div>
-          </details>
+          <Field label="Notes">
+            <textarea
+              className={`${inputClass} min-h-20 py-2`}
+              onChange={(event) => updateDraft({ notes: event.target.value })}
+              value={draft.notes}
+            />
+          </Field>
           <InlineError message={formError} />
           <Footer>
             <Button disabled={isSaving || isCreatingHold} onClick={quickBook.back} variant="ghost">Back</Button>
@@ -1247,11 +1206,10 @@ export function GuidedQuickBookFlow({
       <Drawer
         {...commonDrawer}
         key={step}
-        context="Choose a record only when you are confident it is the same person."
-        stepLabel="Step 4 · Possible matches"
+        context="Pick a record only if it is the same person."
+        stepLabel="Possible matches"
       >
         <div className="space-y-4">
-          <BackButton disabled={isSaving || Boolean(draft.confirmationAttempt?.uncertain)} onClick={quickBook.back} />
           <HoldStatus
             announcement={holdAnnouncement}
             draft={draft}
@@ -1314,7 +1272,7 @@ export function GuidedQuickBookFlow({
       <Drawer
         {...commonDrawer}
         key={step}
-        context="The appointment was confirmed by the clinic server."
+        context="Saved."
         stepLabel="Appointment booked"
       >
         <div
@@ -1370,11 +1328,10 @@ export function GuidedQuickBookFlow({
       <Drawer
         {...commonDrawer}
         key={step}
-        context="Review the Client and appointment details before booking."
+        context="Check and book."
         stepLabel="Confirm appointment"
       >
         <div className="space-y-5">
-          <BackButton disabled={isSaving || Boolean(draft.confirmationAttempt?.uncertain)} onClick={quickBook.back} />
           <HoldStatus
             announcement={holdAnnouncement}
             draft={draft}
@@ -1487,8 +1444,8 @@ export function GuidedQuickBookFlow({
       <Drawer
         {...commonDrawer}
         key={step}
-      context="Search by phone number, choose a recent Client, or start a minimal new entry."
-      stepLabel="Step 1 · Client"
+      context="Search by phone or pick a recent client."
+      stepLabel="Client"
     >
       <div className="space-y-5">
         {onBack ? <BackButton onClick={onBack} /> : null}
@@ -1521,10 +1478,7 @@ export function GuidedQuickBookFlow({
             <Button loading={isPickingContact} loadingLabel="Choosing contact" onClick={() => void choosePhoneContact()} variant="secondary">
               Choose phone contact
             </Button>
-          ) : (
-            <p>Phone contacts are unavailable in this browser. Enter or paste a number.</p>
-          )}
-          <p>For a recent call, copy the number from your phone’s Recents and paste it here.</p>
+          ) : null}
           {contactMessage ? <p role="status">{contactMessage}</p> : null}
           {contactPhoneChoices ? (
             <fieldset className="space-y-2 rounded-lg border border-[var(--border)] p-3">
@@ -1556,7 +1510,7 @@ export function GuidedQuickBookFlow({
                   >
                     <span className="flex items-center justify-between gap-2">
                       <strong>{match.client.name}</strong>
-                      <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold capitalize text-amber-800">
+                      <span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-semibold capitalize text-amber-800">
                         {match.classification.replace("_", " ")}
                       </span>
                     </span>
@@ -1663,7 +1617,7 @@ function RankedSlotButton({
       type="button"
     >
       <span className="block font-semibold tabular-nums">{slot.timeLabel}</span>
-      <span className="mt-1 block text-[11px] text-[var(--text-muted)]">
+      <span className="mt-1 block text-xs text-[var(--text-muted)]">
         {slot.rankReason === "earliest"
           ? "Earliest"
           : slot.recommended
@@ -1760,32 +1714,6 @@ function HoldStatus({
   );
 }
 
-function PriorityField({
-  draft,
-  updateDraft,
-}: {
-  draft: GuidedBookingDraft;
-  updateDraft: (patch: Partial<GuidedBookingDraft>) => void;
-}) {
-  return (
-    <Field label="Priority">
-      <select
-        className={inputClass}
-        onChange={(event) =>
-          updateDraft({
-            priority: event.target.value as GuidedBookingDraft["priority"],
-          })
-        }
-        value={draft.priority}
-      >
-        {["Low", "Normal", "High", "Urgent"].map((priority) => (
-          <option key={priority}>{priority}</option>
-        ))}
-      </select>
-    </Field>
-  );
-}
-
 function BackButton({ disabled = false, onClick }: { disabled?: boolean; onClick: () => void }) {
   return (
     <button className="inline-flex min-h-11 items-center gap-1 text-sm font-medium text-[var(--accent-strong)] disabled:opacity-50" disabled={disabled} onClick={onClick} type="button">
@@ -1798,7 +1726,7 @@ function BackButton({ disabled = false, onClick }: { disabled?: boolean; onClick
 function ClientSummary({ client }: { client: BookingClientIdentity }) {
   return (
     <div className="flex items-center gap-3">
-      <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--accent-strong)]">
+      <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--ink)]">
         <Users aria-hidden="true" size={17} />
       </span>
       <span>
@@ -1832,4 +1760,20 @@ function Footer({ children }: { children: ReactNode }) {
       {children}
     </div>
   );
+}
+
+/** One picker for catalog services and a one-off "Other" procedure (replaces the type select + service select). */
+function ProcedurePicker({ services, selectedServiceId, isCustom, customName, disabled, onChooseService, onChooseCustom, onCustomName }: {
+  services: Array<{ id: string; name: string; durationMinutes: number }>; selectedServiceId: string; isCustom: boolean; customName: string; disabled: boolean;
+  onChooseService: (service: { id: string; durationMinutes: number }) => void; onChooseCustom: () => void; onCustomName: (value: string) => void;
+}) {
+  const chip = (selected: boolean) => `min-h-10 rounded-full border px-3 text-sm font-medium disabled:opacity-50 ${selected ? "border-[var(--selected-border)] bg-[var(--accent-soft)] text-[var(--selected-text)]" : "border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--color-hover)]"}`;
+  return <fieldset className="space-y-2">
+    <legend className="mb-2 text-sm font-medium">Procedure <span className="text-[var(--danger)]">*</span></legend>
+    <div className="flex flex-wrap gap-2">
+      {services.map((service) => <button key={service.id} type="button" aria-pressed={!isCustom && selectedServiceId === service.id} className={chip(!isCustom && selectedServiceId === service.id)} disabled={disabled} onClick={() => onChooseService(service)}>{service.name} <span className="text-[var(--text-muted)]">· {service.durationMinutes} min</span></button>)}
+      <button type="button" aria-pressed={isCustom} className={chip(isCustom)} disabled={disabled} onClick={onChooseCustom}>Other</button>
+    </div>
+    {isCustom ? <input aria-label="Other procedure" className="h-11 w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 text-sm outline-none focus:border-[var(--accent)]" maxLength={120} value={customName} disabled={disabled} onChange={(event) => onCustomName(event.target.value)} placeholder="Describe this visit" autoFocus /> : null}
+  </fieldset>;
 }

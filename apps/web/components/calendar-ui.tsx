@@ -50,7 +50,7 @@ export function CalendarModeToggle({
           className={clsx(
             "rounded px-3 text-sm font-bold transition",
             mode === calendarMode
-              ? "bg-[var(--accent)] text-white"
+              ? "bg-[var(--accent-soft)] text-[var(--selected-text)] font-semibold"
               : "text-[var(--text-muted)] hover:text-[var(--ink)]",
           )}
           aria-pressed={mode === calendarMode}
@@ -122,7 +122,7 @@ export function AppointmentDateHeader({
       adDateKey={adDateKey}
       mode={mode}
       primaryClassName="text-2xl font-black"
-      secondaryClassName="text-xs font-semibold uppercase tracking-[0.08em]"
+      secondaryClassName="text-xs font-semibold "
     />
   );
 }
@@ -423,7 +423,7 @@ export function DualCalendarDatePicker({
 
             <div
               aria-hidden="true"
-              className="grid grid-cols-7 px-2 pt-2 text-center text-[10px] font-semibold uppercase tracking-[0.04em] text-[var(--text-muted)]"
+              className="grid grid-cols-7 px-2 pt-2 text-center text-[12px] font-semibold text-[var(--text-muted)]"
             >
               {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((day) => (
                 <div className="py-1" key={day}>
@@ -470,7 +470,7 @@ export function DualCalendarDatePicker({
                     <span className="text-xs font-bold leading-none">{primaryDay}</span>
                     <span
                       className={clsx(
-                        "mt-0.5 text-[9px] leading-none",
+                        "mt-0.5 text-[12px] leading-none",
                         isSelected ? "text-white/75" : "text-[var(--text-muted)]",
                       )}
                     >
@@ -487,9 +487,9 @@ export function DualCalendarDatePicker({
                   adDateKey={todayAdDateKey}
                   mode={mode}
                   primaryClassName="text-xs"
-                  secondaryClassName="text-[10px]"
+                  secondaryClassName="text-[12px]"
                 />
-              ) : <span className="text-[10px] text-[var(--text-muted)]">Stored as AD/ISO</span>}
+              ) : <span className="text-[12px] text-[var(--text-muted)]">Stored as AD/ISO</span>}
               <Button
                 disabled={!isDateKeyWithinBounds(todayAdDateKey, min, max)}
                 onClick={() => commitDate(todayAdDateKey)}

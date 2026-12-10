@@ -218,7 +218,7 @@ function WorkspaceUnavailable({ onRetry }: { onRetry: () => void }) {
         aria-labelledby="workspace-unavailable-title"
         className="w-full max-w-md rounded-xl border border-[var(--border)] bg-[var(--surface)] p-6 text-center shadow-[var(--card-shadow)]"
       >
-        <p className="text-sm font-semibold uppercase tracking-[0.14em] text-[var(--text-muted)]">
+        <p className="text-sm font-semibold text-[var(--text-muted)]">
           Workspace unavailable
         </p>
         <h1 className="mt-3 text-xl font-semibold text-[var(--foreground)]" id="workspace-unavailable-title">
@@ -228,7 +228,7 @@ function WorkspaceUnavailable({ onRetry }: { onRetry: () => void }) {
           No local or sample data is shown while the secure clinic API is unavailable.
         </p>
         <button
-          className="mt-5 rounded-md bg-[var(--brand)] px-4 py-2 text-sm font-semibold text-white hover:bg-[var(--brand-strong)] focus-visible:outline-none"
+          className="mt-5 rounded-md bg-[var(--brand)] px-4 py-2 text-sm font-semibold text-white hover:bg-[var(--accent-strong)] focus-visible:outline-none"
           onClick={onRetry}
           type="button"
         >

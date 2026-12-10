@@ -194,7 +194,7 @@ export function PlatformWorkspace() {
     <div className="min-h-screen bg-[var(--background)] text-[var(--foreground)]">
       <div className="grid min-h-screen lg:grid-cols-[56px_272px_minmax(0,1fr)]">
         <aside className="hidden border-r border-[var(--border)] bg-[var(--surface)] py-3 lg:flex lg:flex-col lg:items-center">
-          <div className="flex size-9 items-center justify-center rounded-md bg-[var(--color-selected)] text-[var(--color-primary-hover)]" title="Platform controls">
+          <div className="flex size-9 items-center justify-center rounded-md bg-[var(--color-selected)] text-[var(--foreground)]" title="Platform controls">
             <ShieldCheck aria-hidden="true" size={19} />
           </div>
           <nav aria-label="Platform destinations" className="mt-6 flex flex-1 flex-col items-center gap-2">
@@ -290,7 +290,7 @@ export function PlatformWorkspace() {
                         <div className="mt-1 text-xs text-[var(--text-muted)]">Updated {dateTime(feature.updatedAt)}</div>
                       </div>
                       <div className="flex flex-wrap gap-2 sm:justify-end">
-                        <span className={`self-center rounded-md px-2 py-1 text-xs font-medium ${feature.enabled ? "bg-[var(--color-selected)] text-[var(--color-primary-hover)]" : "bg-[var(--surface-muted)] text-[var(--text-muted)]"}`}>
+                        <span className={`self-center rounded-md px-2 py-1 text-xs font-medium ${feature.enabled ? "bg-[var(--color-selected)] font-semibold text-[var(--selected-text)]" : "bg-[var(--surface-muted)] text-[var(--text-muted)]"}`}>
                           {feature.enabled ? "Enabled" : "Disabled"}
                         </span>
                         <Button onClick={() => setFeatureMutation({ feature })} variant="secondary">Change</Button>
@@ -314,7 +314,7 @@ export function PlatformWorkspace() {
                     <div className="px-4 py-4" key={grant.id}>
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div className="font-mono text-xs text-[var(--foreground)]">Org: {grant.organizationId}</div>
-                        <span className={`rounded-md px-2 py-1 text-xs font-medium ${grant.effectiveStatus === "Active" ? "bg-[var(--color-selected)] text-[var(--color-primary-hover)]" : "bg-[var(--surface-muted)] text-[var(--text-muted)]"}`}>{grant.effectiveStatus}</span>
+                        <span className={`rounded-md px-2 py-1 text-xs font-medium ${grant.effectiveStatus === "Active" ? "bg-[var(--color-selected)] font-semibold text-[var(--selected-text)]" : "bg-[var(--surface-muted)] text-[var(--text-muted)]"}`}>{grant.effectiveStatus}</span>
                       </div>
                       <p className="mt-2 text-sm text-[var(--foreground)]">{grant.reason}</p>
                       <p className="mt-1 text-xs text-[var(--text-muted)]">Read-only · {grant.dataDomains.join(", ")} · {dateTime(grant.startsAt)} to {dateTime(grant.expiresAt)}</p>
@@ -351,7 +351,7 @@ export function PlatformWorkspace() {
 }
 
 function RailIcon({ active, icon: Icon, label }: { active?: boolean; icon: typeof BarChart3; label: string }) {
-  return <div aria-label={label} className={`flex size-9 items-center justify-center rounded-md ${active ? "bg-[var(--color-selected)] text-[var(--color-primary-hover)]" : "text-[var(--text-muted)]"}`} title={label}><Icon aria-hidden="true" size={18} /></div>;
+  return <div aria-label={label} className={`flex size-9 items-center justify-center rounded-md ${active ? "bg-[var(--color-selected)] font-semibold text-[var(--selected-text)]" : "text-[var(--text-muted)]"}`} title={label}><Icon aria-hidden="true" size={18} /></div>;
 }
 
 function SidebarItem({ icon: Icon, label }: { icon: typeof BarChart3; label: string }) {

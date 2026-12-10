@@ -54,7 +54,7 @@ export function MobileWorkspaceBottomNav({
                 item.primary
                   ? "bg-[var(--color-primary)] text-white hover:bg-[var(--color-primary-hover)]"
                   : item.active
-                    ? "bg-[var(--color-selected)] text-[var(--color-primary-hover)]"
+                    ? "bg-[var(--color-selected)] font-semibold text-[var(--selected-text)]"
                     : "text-[var(--text-muted)] hover:bg-[var(--color-hover)]"
               }`}
               key={item.label}

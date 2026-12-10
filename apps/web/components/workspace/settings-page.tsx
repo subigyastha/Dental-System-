@@ -126,7 +126,7 @@ export function SettingsPage() {
 }
 
 function SettingValue({ label, value }: { label: string; value: string }) {
-  return <div><dt className="text-xs font-semibold uppercase tracking-wide text-[var(--text-muted)]">{label}</dt><dd className="mt-1 font-medium text-[var(--foreground)]">{value}</dd></div>;
+  return <div><dt className="text-xs font-semibold text-[var(--text-muted)]">{label}</dt><dd className="mt-1 font-medium text-[var(--foreground)]">{value}</dd></div>;
 }
 
 function PolicyRow({ children, icon: Icon, title }: { children: React.ReactNode; icon: typeof Clock3; title: string }) {

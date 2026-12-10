@@ -84,19 +84,35 @@ test("contact method, client response and actual time persist separately from re
 test("response and method validation rejects contradictory contact records without writes", async () => {
   for (const changes of [{ channel: "unsupported" }, { occurredAtIso: "2099-01-01T00:00:00Z" }, { occurredAtIso: "invalid" },
     { occurredAtIso: "2026-01-01" }, { occurredAtIso: "2026-01-01T12:00:00" },
-    { result: "no_answer", responseText: "A client response" }, { responseText: "x".repeat(2001) }, { direction: "invalid" }, { dateOnly: false },
+    { responseText: "x".repeat(2001) }, { direction: "invalid" }, { dateOnly: false },
     { action: "schedule", result: undefined, dueAtIso: "2099-01-01T00:00:00+05:45", responseText: "Not a contact" } ] as Array<Partial<StaffFollowupDto>>) {
     const f = fixture(); await assert.rejects(f.service.save("client", { ...f.dto, ...changes }), BadRequestException);
     assert.equal(f.contacts.length, 0); assert.equal(f.creates.length, 0);
   }
 });
 
-test("past dates, missing results, implied next contact and invalid date-only times are rejected", async () => {
+test("past dates, missing results, log reasons and invalid date-only times are rejected", async () => {
   const f = fixture();
-  for (const changes of [{ result: undefined }, { dueAtIso: "2099-01-01T00:00:00Z" }, { action: "schedule", result: undefined, dueAtIso: "2020-01-01T00:00:00+05:45", dateOnly: true }, { action: "schedule", result: undefined, dueAtIso: "2099-01-01T12:00:00+05:45", dateOnly: true }] as Array<Partial<StaffFollowupDto>>) {
+  for (const changes of [{ result: undefined }, { reason: "Use the note" }, { dueAtIso: "2020-01-01T00:00:00+05:45", dateOnly: true }, { dueAtIso: "invalid" }, { action: "schedule", result: undefined, dueAtIso: "2020-01-01T00:00:00+05:45", dateOnly: true }, { action: "schedule", result: undefined, dueAtIso: "2099-01-01T12:00:00+05:45", dateOnly: true }] as Array<Partial<StaffFollowupDto>>) {
     await assert.rejects(f.service.save("client", { ...f.dto, ...changes }), BadRequestException);
   }
   assert.equal(f.creates.length, 0); assert.equal(f.audits.length, 0);
+});
+
+test("a logged contact can carry a note and the next date in one save, for either outcome", async () => {
+  for (const result of ["no_answer", "reached"] as const) {
+    const f = fixture(); const dto: StaffFollowupDto = { ...f.dto, result, responseText: "Phone switched off", dueAtIso: "2099-01-08T00:00:00+05:45", dateOnly: true, taskId: f.task.id, expectedUpdatedAtIso: f.task.updatedAt.toISOString() };
+    await f.service.save("client", dto); await f.service.save("client", dto);
+    assert.equal(f.updates.length, 1); assert.equal(f.updates[0].status, "Open");
+    assert.equal((f.updates[0].dueAt as Date).toISOString(), new Date(dto.dueAtIso!).toISOString()); assert.equal(f.updates[0].dateOnly, true);
+    assert.equal(f.updates[0].nextAction, f.task.nextAction); assert.equal(f.creates.length, 0);
+    assert.equal(f.contacts.length, 1); assert.equal(f.contacts[0].result, result);
+    if (result === "no_answer") { assert.equal(f.contacts[0].responseText, null); assert.deepEqual(f.contacts[0].metadata, { staffNote: "Phone switched off" }); }
+    else { assert.equal(f.contacts[0].responseText, "Phone switched off"); assert.equal(f.contacts[0].metadata, undefined); }
+    const followAudit = f.audits.find(row => row.entityType === "follow_up"); assert.equal(followAudit?.newValue.nextContactAtIso, new Date(dto.dueAtIso!).toISOString());
+  }
+  const fresh = fixture(); await fresh.service.save("client", { ...fresh.dto, result: "reached", dueAtIso: "2099-01-08T00:00:00+05:45", dateOnly: true });
+  assert.equal(fresh.creates.length, 1); assert.equal(fresh.contacts[0].followUpTaskId, "created");
 });
 
 test("client suggestions are bounded, active, tenant/location scoped reads and exclude future visit dates", async () => {

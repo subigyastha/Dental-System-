@@ -199,7 +199,7 @@ function LoaderText({
       <div
         className={clsx(
           "uppercase tracking-[0.18em] text-[var(--text-muted)]",
-          compact ? "text-[10px] font-semibold" : "text-xs font-semibold",
+          "text-xs font-semibold",
         )}
       >
         {credit}

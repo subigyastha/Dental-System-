@@ -213,3 +213,23 @@ test("Month exposes weekday headings and keeps civil-date buttons aligned across
     assert.doesNotMatch(html, /<button\b[^>]*>(?:(?!<\/button>)[\s\S])*<button\b/);
   }
 });
+
+test("phone schedule shows back-to-back free time as one row with time buttons", async () => {
+  const previousReact = (globalThis as { React?: typeof import("react") }).React;
+  (globalThis as { React?: typeof import("react") }).React = await import("react");
+  try {
+    const { MobileDayScheduleList } = await import("./reservations-page");
+    const at = (minutes: number) => { const value = new Date(Date.parse("2030-01-01T08:00:00+05:45") + minutes * 60000); return value.toISOString(); };
+    // 08:00–11:00 free (12 slots), 11:00–11:15 blocked, 11:15–11:45 free (2 slots).
+    const slots = Array.from({ length: 15 }, (_, index) => ({ startTime: at(index * 15), endTime: at(index * 15 + 15), state: index === 12 ? "BLOCKED" as const : "AVAILABLE" as const }));
+    const scheduleGrid: import("../../lib/domain").ProviderDayScheduleGrid = { date: "2030-01-01", timezone: "Asia/Kathmandu", providers: [{ providerId: "provider-a", providerName: "Doctor A", providerColor: "#0f766e", specialty: "Dentist", slots }] };
+    const html = renderToStaticMarkup(createElement(MobileDayScheduleList, { appointmentById: new Map(), scheduleGrid, onBookedSlotClick: () => undefined, onOpenBooking: () => undefined }));
+    assert.equal((html.match(/>Free /g) ?? []).length, 2);
+    assert.doesNotMatch(html, />Available</);
+    assert.match(html, /aria-label="Book Doctor A at 08:00"/);
+    assert.match(html, /\+4 more/, "long gaps show the first 8 times");
+    assert.match(html, /aria-label="Book Doctor A at 11:30"/);
+  } finally {
+    (globalThis as { React?: typeof import("react") }).React = previousReact;
+  }
+});

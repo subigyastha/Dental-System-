@@ -267,7 +267,7 @@ export function PatientWorkspace({
               <button
                 className={`rounded-full px-3 py-1.5 text-xs font-semibold transition ${
                   riskFilter === risk
-                    ? "bg-[var(--accent)] text-white"
+                    ? "bg-[var(--accent-soft)] text-[var(--selected-text)] font-semibold"
                     : "bg-[var(--surface-muted)] text-[var(--text-muted)]"
                 }`}
                 key={risk}
@@ -282,7 +282,7 @@ export function PatientWorkspace({
         title="Patients"
       >
         <div className="hidden xl:block">
-          <div className="grid grid-cols-[2.1fr_1fr_1fr_1.4fr_120px] border-b border-[var(--border)] bg-[var(--surface-muted)] px-6 py-4 text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--text-muted)]">
+          <div className="grid grid-cols-[2.1fr_1fr_1fr_1.4fr_120px] border-b border-[var(--border)] bg-[var(--surface-muted)] px-6 py-4 text-xs font-semibold text-[var(--text-muted)]">
             <span>Patient</span>
             <span>Status</span>
             <span>Last visit</span>
@@ -526,7 +526,7 @@ function PatientDetailWorkspace({
                     return (
                       <div className="grid gap-4 px-5 py-5 md:grid-cols-[88px_1fr_auto]" key={report.id}>
                         <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface-muted)] px-3 py-4 text-center">
-                          <div className="text-xs font-semibold uppercase tracking-[0.08em] text-[var(--text-muted)]">
+                          <div className="text-xs font-semibold text-[var(--text-muted)]">
                             {monthShort(report.appointmentStartsAtIso)}
                           </div>
                           <div className="mt-1 text-3xl font-bold text-[var(--ink)]">
@@ -731,7 +731,7 @@ function PatientStatusChip({
 function DetailFact({ label, value }: { label: string; value: string }) {
   return (
     <div>
-      <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--text-muted)]">
+      <div className="text-xs font-semibold text-[var(--text-muted)]">
         {label}
       </div>
       <div className="mt-2 text-sm leading-6 text-[var(--ink)]">{value}</div>

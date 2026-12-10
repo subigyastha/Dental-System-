@@ -17,3 +17,13 @@ export function contactAge(value: string | null, now = new Date()) {
 }
 
 export const followupDateLabel = (value: string, dateOnly?: boolean | null) => new Intl.DateTimeFormat("en-NP", { timeZone: "Asia/Kathmandu", dateStyle: "medium", ...(dateOnly === true || (dateOnly !== false && clinicDateTime(new Date(value)).time === "00:00") ? {} : { timeStyle: "short" as const }) }).format(new Date(value));
+
+/** Quick choices for the next follow-up date, in days from today (Nepal time). */
+export const FOLLOWUP_DATE_PRESETS = [
+  { label: "Tomorrow", days: 1 }, { label: "3 days", days: 3 }, { label: "1 week", days: 7 },
+  { label: "2 weeks", days: 14 }, { label: "1 month", days: 30 }, { label: "6 months", days: 182 },
+] as const;
+
+export function followupPresetDate(days: number, now = new Date()) {
+  return clinicDateTime(new Date(now.getTime() + days * 86400000)).date;
+}

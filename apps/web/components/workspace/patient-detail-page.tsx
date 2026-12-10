@@ -347,7 +347,7 @@ export function PatientDetailPage({ customerId }: { customerId: string }) {
 function Fact({ label, value }: { label: string; value: string }) {
   return (
     <div>
-      <div className="text-xs uppercase tracking-[0.08em] text-[var(--text-muted)]">{label}</div>
+      <div className="text-xs text-[var(--text-muted)]">{label}</div>
       <div className="mt-1 text-[var(--foreground)]">{value}</div>
     </div>
   );
@@ -594,7 +594,7 @@ function MergeCustomerModal({
       <form className="space-y-4" onSubmit={handleSubmit}>
         <div className="grid gap-4 lg:grid-cols-2">
           <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] p-4">
-            <div className="text-xs uppercase tracking-[0.08em] text-[var(--text-muted)]">Primary client</div>
+            <div className="text-xs text-[var(--text-muted)]">Primary client</div>
             <div className="mt-2 font-medium text-[var(--foreground)]">{primaryCustomer?.name}</div>
             <div className="mt-1 text-sm text-[var(--text-muted)]">
               {[primaryCustomer?.patientCode, primaryCustomer?.phone].filter(Boolean).join(" · ")}
@@ -636,7 +636,7 @@ function MergeCustomerModal({
                         </div>
                       </div>
                       {active ? (
-                        <span className="rounded-full bg-[var(--accent-soft)] px-2 py-1 text-[10px] font-semibold text-[var(--brand-strong)]">
+                        <span className="rounded-full bg-[var(--accent-soft)] px-2 py-1 text-xs font-semibold text-[var(--brand-strong)]">
                           Selected
                         </span>
                       ) : null}
@@ -652,7 +652,7 @@ function MergeCustomerModal({
 
         {secondaryCustomer && secondaryCounts ? (
           <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] p-4">
-            <div className="text-xs uppercase tracking-[0.08em] text-[var(--text-muted)]">Duplicate record</div>
+            <div className="text-xs text-[var(--text-muted)]">Duplicate record</div>
             <div className="mt-2 font-medium text-[var(--foreground)]">{secondaryCustomer.name}</div>
             <div className="mt-1 text-sm text-[var(--text-muted)]">
               {[secondaryCustomer.patientCode, secondaryCustomer.phone].filter(Boolean).join(" · ")}
@@ -687,7 +687,7 @@ function MergeCount({ label, value }: { label: string; value: number }) {
   return (
     <div className="rounded-md border border-[var(--border)] bg-white px-2 py-3">
       <div className="text-base font-semibold text-[var(--foreground)]">{value}</div>
-      <div className="mt-1 text-[10px] uppercase tracking-[0.08em] text-[var(--text-muted)]">
+      <div className="mt-1 text-xs text-[var(--text-muted)]">
         {label}
       </div>
     </div>

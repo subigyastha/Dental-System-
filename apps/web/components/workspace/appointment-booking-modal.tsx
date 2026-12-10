@@ -1,5 +1,6 @@
 "use client";
 
+import { durationChoices, durationLabel } from "@/lib/duration-choices";
 import { CalendarClock, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
@@ -714,7 +715,6 @@ export function AppointmentBookingModal({
         onClose={requestChangeClose}
         stepLabel={isReschedule ? "Schedule change" : "Appointment update"}
         title={isReschedule ? "Reschedule appointment" : "Edit appointment"}
-        width="wide"
       >
         <form
           className="space-y-5"
@@ -775,7 +775,7 @@ export function AppointmentBookingModal({
                       aria-pressed={selected}
                       className={`min-h-14 rounded-xl border px-3 py-3 text-left transition ${
                         selected
-                          ? "border-[var(--accent)] bg-[var(--accent-soft)] ring-1 ring-[var(--accent)]"
+                          ? "border-[var(--selected-border)] bg-[var(--accent-soft)] ring-1 ring-[var(--selected-border)]"
                           : "border-[var(--border)] bg-white hover:border-[var(--accent)]"
                       }`}
                       disabled={Boolean(fixedProviderId) || isSaving}
@@ -848,9 +848,8 @@ export function AppointmentBookingModal({
                 <select className={inputClassName} disabled={isSaving} required value={directDurationMinutes || ""}
                   onChange={(event) => { setIsDirty(true); setDirectDurationMinutes(Number(event.target.value)); setSelectedSlotIso(""); }}>
                   <option value="" disabled>Choose duration</option>
-                  {Array.from({ length: 96 }, (_, index) => (index + 1) * 15).map((minutes) => <option key={minutes} value={minutes}>{minutes} minutes</option>)}
+                  {durationChoices(directDurationMinutes).map((minutes) => <option key={minutes} value={minutes}>{durationLabel(minutes)}</option>)}
                 </select>
-                <p className="mt-1 text-xs text-[var(--text-muted)]">Keeps the original appointment period unless you change it.</p>
               </Field>
             ) : null}
 
@@ -871,7 +870,7 @@ export function AppointmentBookingModal({
                             aria-pressed={selected}
                             className={`min-h-14 rounded-lg border px-3 py-2 text-center transition ${
                               selected
-                                ? "border-[var(--accent)] bg-[var(--accent-soft)] ring-1 ring-[var(--accent)]"
+                                ? "border-[var(--selected-border)] bg-[var(--accent-soft)] ring-1 ring-[var(--selected-border)]"
                                 : "border-[var(--border)] bg-white hover:border-[var(--accent)]"
                             }`}
                             disabled={isSaving || original}
@@ -880,7 +879,7 @@ export function AppointmentBookingModal({
                             type="button"
                           >
                             <span className="block text-sm font-semibold tabular-nums text-[var(--foreground)]">{slot.timeLabel}</span>
-                            <span className="mt-1 block text-[11px] text-[var(--text-muted)]">{original ? "Current time" : "Available"}</span>
+                            <span className="mt-1 block text-xs text-[var(--text-muted)]">{original ? "Current time" : "Available"}</span>
                           </button>
                         );
                       })}
@@ -932,7 +931,7 @@ export function AppointmentBookingModal({
                 {priorityOptions.map((option) => (
                   <button
                     aria-pressed={priority === option}
-                    className={`min-h-11 rounded-lg border px-3 text-sm font-medium ${priority === option ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-strong)]" : "border-[var(--border)] bg-white text-[var(--text-muted)]"}`}
+                    className={`min-h-11 rounded-lg border px-3 text-sm font-medium ${priority === option ? "border-[var(--selected-border)] bg-[var(--accent-soft)] text-[var(--selected-text)]" : "border-[var(--border)] bg-white text-[var(--text-muted)]"}`}
                     disabled={isSaving}
                     key={option}
                     onClick={() => { setIsDirty(true); setPriority(option); }}
@@ -1014,7 +1013,7 @@ export function AppointmentBookingModal({
             aria-checked={bookingPath === "direct"}
             className={`rounded-lg border px-3 py-3 text-left transition ${
               bookingPath === "direct"
-                ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-strong)]"
+                ? "border-[var(--selected-border)] bg-[var(--accent-soft)] text-[var(--selected-text)]"
                 : "border-[var(--border)] bg-white text-[var(--foreground)] hover:border-[var(--accent)]"
             }`}
             onClick={() => {
@@ -1034,7 +1033,7 @@ export function AppointmentBookingModal({
             aria-checked={bookingPath === "availability"}
             className={`rounded-lg border px-3 py-3 text-left transition ${
               bookingPath === "availability"
-                ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-strong)]"
+                ? "border-[var(--selected-border)] bg-[var(--accent-soft)] text-[var(--selected-text)]"
                 : "border-[var(--border)] bg-white text-[var(--foreground)] hover:border-[var(--accent)]"
             }`}
             onClick={() => {
@@ -1148,7 +1147,7 @@ export function AppointmentBookingModal({
                               </div>
                             </div>
                             {active ? (
-                              <span className="rounded-full bg-[var(--accent-soft)] px-2 py-1 text-[10px] font-semibold text-[var(--brand-strong)]">
+                              <span className="rounded-full bg-[var(--accent-soft)] px-2 py-1 text-xs font-semibold text-[var(--brand-strong)]">
                                 Selected
                               </span>
                             ) : null}
@@ -1210,7 +1209,7 @@ export function AppointmentBookingModal({
                     value={newCustomer.email}
                   />
                   <div className="rounded-md border border-[var(--border)] bg-white">
-                    <div className="border-b border-[var(--border)] px-3 py-2 text-xs font-medium uppercase tracking-[0.08em] text-[var(--text-muted)]">
+                    <div className="border-b border-[var(--border)] px-3 py-2 text-xs font-medium text-[var(--text-muted)]">
                       Suggested matches
                     </div>
                     {matchesLoading ? (
@@ -1247,7 +1246,7 @@ export function AppointmentBookingModal({
                                       .join(" · ")}
                                   </div>
                                 </div>
-                                <span className="rounded-full bg-white/80 px-2 py-1 text-[10px] font-semibold text-[var(--foreground)]">
+                                <span className="rounded-full bg-white/80 px-2 py-1 text-xs font-semibold text-[var(--foreground)]">
                                   {label}
                                 </span>
                               </div>
@@ -1506,7 +1505,7 @@ export function AppointmentBookingModal({
               <div className="rounded-lg border border-[var(--border)] bg-white p-3">
                 {slotPrefilled && !showSlotPicker && selectedSlotIso ? (
                   <div className="space-y-3">
-                    <div className="rounded-md border border-[var(--accent)] bg-[var(--accent-soft)] px-3 py-3">
+                    <div className="rounded-md border border-[var(--selected-border)] bg-[var(--accent-soft)] px-3 py-3">
                       <div className="font-medium text-[var(--foreground)]">
                         {new Date(selectedSlotIso).toLocaleTimeString("en-US", {
                           hour: "2-digit",
@@ -1548,7 +1547,7 @@ export function AppointmentBookingModal({
                           aria-pressed={active}
                           className={`rounded-md border px-3 py-3 text-left text-sm transition ${
                             active
-                              ? "border-[var(--accent)] bg-[var(--accent-soft)]"
+                              ? "border-[var(--selected-border)] bg-[var(--accent-soft)]"
                               : "border-[var(--border)] bg-white hover:border-[var(--accent)]"
                           }`}
                           key={slot.startsAtIso}

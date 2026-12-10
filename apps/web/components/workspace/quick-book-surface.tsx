@@ -31,9 +31,9 @@ export function QuickBookSurface() {
     return (
       <>
         <Drawer
-          context="Choose where this appointment will take place. Providers and services are scoped to the selected clinic."
+          context="Choose the clinic."
           onClose={quickBook.requestClose}
-          stepLabel="Step 1 of 2 · Clinic location"
+          stepLabel="Clinic location"
           title="Book appointment"
         >
           <div className="space-y-5">
@@ -45,7 +45,7 @@ export function QuickBookSurface() {
                     aria-checked={selected}
                     className={`flex min-h-16 w-full items-center gap-3 rounded-lg border px-4 py-3 text-left transition ${
                       selected
-                        ? "border-[var(--accent)] bg-[var(--accent-soft)]"
+                        ? "border-[var(--selected-border)] bg-[var(--accent-soft)]"
                         : "border-[var(--border)] bg-white hover:border-[var(--accent)]"
                     }`}
                     key={location.id}
@@ -104,9 +104,9 @@ export function QuickBookSurface() {
     return (
       <>
         <Drawer
-          context="Loading the providers and services available at this clinic."
+          context="Loading…"
           onClose={quickBook.requestClose}
-          stepLabel={locations.length > 1 ? "Step 2 of 2 · Appointment details" : "Appointment details"}
+          stepLabel={locations.length > 1 ? "Appointment details" : "Appointment details"}
           title="Book appointment"
         >
           {quickBook.bootstrapError ? (
@@ -158,7 +158,7 @@ export function QuickBookSurface() {
         onDirtyChange={quickBook.setDirty}
         stepLabel={
           locations.length > 1
-            ? "Step 2 of 2 · Appointment details"
+            ? "Appointment details"
             : "Appointment details"
         }
       />

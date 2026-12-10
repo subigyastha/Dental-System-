@@ -227,7 +227,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
                   aria-current={active ? "page" : undefined}
                   className={`flex min-h-10 items-center gap-3 rounded-md px-2.5 py-2 text-sm transition-colors ${
                     active
-                      ? "bg-[var(--color-selected)] font-medium text-[var(--color-primary-hover)]"
+                      ? "bg-[var(--color-selected)] font-semibold text-[var(--selected-text)]"
                       : "text-[var(--foreground)] hover:bg-[var(--color-hover)]"
                   }`}
                   href={item.href}
@@ -251,7 +251,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
                 aria-label={`Open attention center${notifications.length ? `, ${notifications.length} items` : ""}`}
                 className={`flex min-h-10 w-full items-center gap-3 rounded-md px-2.5 py-2 text-left text-sm transition-colors ${
                   activePopover === "notifications" || isAttentionHovered
-                    ? "bg-[var(--color-selected)] text-[var(--color-primary-hover)]"
+                    ? "bg-[var(--color-selected)] font-semibold text-[var(--selected-text)]"
                     : "text-[var(--foreground)] hover:bg-[var(--color-hover)]"
                 }`}
                 onClick={() =>
@@ -262,7 +262,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
                 <Bell aria-hidden="true" size={16} />
                 <span className="flex-1">Attention</span>
                 {notifications.length ? (
-                  <span className="rounded-full bg-[var(--color-danger)] px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                  <span className="rounded-full bg-[var(--color-danger)] px-1.5 py-0.5 text-xs font-semibold text-white">
                     {notifications.length}
                   </span>
                 ) : null}
