@@ -1,4 +1,4 @@
-import { ForbiddenException, Inject, Injectable, NotFoundException } from "@nestjs/common";
+import { ForbiddenException, Inject, Injectable, NotFoundException, Optional } from "@nestjs/common";
 import { UserRole } from "@prisma/client";
 
 import { AuthService, type AuthSession, type AuthSessionReference } from "../auth/auth.service";
@@ -11,6 +11,8 @@ import {
   effectiveRoleUnionForLocation,
   hasAnyRole,
 } from "../auth/authz";
+import { allModulesOn } from "../module-switches/module-keys";
+import { ModuleSwitchService } from "../module-switches/module-switch.service";
 import { PrismaService } from "../prisma/prisma.service";
 
 const workspaceMemberRoles = new Set([
@@ -28,13 +30,14 @@ export class WorkspaceBootstrapService {
   constructor(
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Inject(AuthService) private readonly auth: AuthService,
+    @Optional() @Inject(ModuleSwitchService) private readonly moduleSwitches?: ModuleSwitchService,
   ) {}
 
   async getBootstrap(authorization?: AuthSessionReference) {
     const actor = await this.requireWorkspaceMember(authorization);
     const permittedLocationIds = this.permittedLocationIds(actor);
 
-    const [organization, locations] = await Promise.all([
+    const [organization, locations, modules] = await Promise.all([
       this.prisma.organization.findFirst({
         where: { id: actor.organizationId, status: "Active" },
         select: {
@@ -58,6 +61,7 @@ export class WorkspaceBootstrapService {
         },
         orderBy: [{ name: "asc" }, { id: "asc" }],
       }),
+      this.moduleSwitches?.forOrganization(actor.organizationId) ?? Promise.resolve(allModulesOn()),
     ]);
 
     if (!organization) throw new NotFoundException("Organization not found");
@@ -78,10 +82,12 @@ export class WorkspaceBootstrapService {
             this.canCreateAppointmentAtLocation(actor, location.id),
           ),
           canCreateClient: hasAnyRole(actor, clientIdentityCreateRoles),
-          canAccessInventory: this.hasAnyRoleAnywhere(actor, inventoryReadRoles),
+          canAccessInventory: modules.inventory && this.hasAnyRoleAnywhere(actor, inventoryReadRoles),
           canAccessStaff: this.hasAnyRoleAnywhere(actor, staffReadRoles),
           canAccessSettings: this.hasOrganizationRole(actor, settingsRoles),
         },
+        /** Per-clinic module switches; a switched-off module is hidden and its API refuses calls. */
+        modules,
         actor: {
           id: actor.id,
           name: actor.name,

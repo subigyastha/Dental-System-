@@ -11,6 +11,7 @@ import { CommunicationsModule } from "./modules/communications/communications.mo
 import { CustomersModule } from "./modules/customers/customers.module";
 import { FollowupsModule } from "./modules/followups/followups.module";
 import { HealthModule } from "./modules/health/health.module";
+import { ModuleSwitchesModule } from "./modules/module-switches/module-switches.module";
 import { OperationalDataModule } from "./modules/operational-data/operational-data.module";
 import { OrganizationsModule } from "./modules/organizations/organizations.module";
 import { PrismaModule } from "./modules/prisma/prisma.module";
@@ -30,6 +31,7 @@ import { SystemModule } from "./modules/system/system.module";
       isGlobal: true,
     }),
     PrismaModule,
+    ModuleSwitchesModule,
     AuthModule,
     ApiV1Module,
     HealthModule,

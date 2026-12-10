@@ -33,8 +33,10 @@ import {
 } from "./dto/inventory.dto";
 import { InventoryService } from "./inventory.service";
 import { V1ExceptionFilter, v1Envelope } from "./v1-contract";
+import { RequireModule } from "../module-switches/require-module";
 
 @Controller("v1/inventory")
+@RequireModule("inventory")
 @UseFilters(V1ExceptionFilter)
 export class InventoryController {
   constructor(

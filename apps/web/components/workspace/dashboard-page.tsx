@@ -17,6 +17,7 @@ import { useSecureSignOut } from "@/components/workspace/secure-sign-out";
 import { ApiRequestError, apiFetchJson } from "@/lib/api-client";
 import type { AppointmentStatus, Priority } from "@/lib/domain";
 import { getPrimaryAppointmentAction } from "@/lib/appointment-workflow";
+import { useWorkspaceModules } from "@/components/workspace/use-workspace-modules";
 
 const billingRoles = new Set(["Owner", "Admin", "Manager", "Receptionist", "Scheduler", "Finance"]);
 
@@ -123,6 +124,7 @@ export function applyOptimisticDashboardStatus(
 export function DashboardPage() {
   const router = useRouter();
   const { sessionUser, updateAppointmentStatus, workspaceBootstrap } = useWorkspaceApp();
+  const modules = useWorkspaceModules();
   const { canOpen: canQuickBook, openQuickBook } = useQuickBook();
   const { isBlocked: isLogoutBlocked, isSigningOut, requestSignOut } = useSecureSignOut();
   const [bootstrap, setBootstrap] = useState<DashboardBootstrap | null>(null);
@@ -171,13 +173,13 @@ export function DashboardPage() {
   }, [loadBootstrap]);
 
   const scheduleLabel = sessionUser?.providerId ? "Schedule" : "Reservations";
-  const scheduleHref = sessionUser?.providerId ? "/my-schedule" : "/reservations";
+  const scheduleHref = sessionUser?.providerId && modules.my_schedule ? "/my-schedule" : "/reservations";
   const sessionRoles = sessionUser?.effectiveRoles?.length
     ? sessionUser.effectiveRoles
     : sessionUser
       ? [sessionUser.role]
       : [];
-  const hasBillingAccess = sessionRoles.some((role) => billingRoles.has(role));
+  const hasBillingAccess = modules.finance && sessionRoles.some((role) => billingRoles.has(role));
   const hasArchiveAccess = sessionRoles.some((role) => ["Owner", "Admin"].includes(role));
   const hasSettingsAccess = sessionRoles.some((role) => ["Owner", "Admin", "Manager"].includes(role));
   const updateStatus = async (appointmentId: string, status: "Completed" | "Confirmed" | "CheckedIn") => {

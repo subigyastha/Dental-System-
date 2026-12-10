@@ -8,7 +8,7 @@
     "start": "node dist/main.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test:tenancy": "tsx --tsconfig tsconfig.json --test src/modules/customers/customers.tenancy.spec.ts",
-    "test:auth": "tsx --tsconfig tsconfig.json --test src/env-bootstrap.spec.ts src/http-security.spec.ts src/modules/auth/session-auth.guard.spec.ts src/modules/auth/csrf.guard.spec.ts src/modules/auth/phase-one-tenancy.spec.ts src/modules/auth/server-sessions.spec.ts src/modules/auth/request-session.spec.ts src/modules/auth/authorization-policy.spec.ts src/modules/auth/role-governance.service.spec.ts src/modules/auth/role-enforcement.spec.ts",
+    "test:auth": "tsx --tsconfig tsconfig.json --test src/env-bootstrap.spec.ts src/http-security.spec.ts src/modules/auth/session-auth.guard.spec.ts src/modules/auth/csrf.guard.spec.ts src/modules/auth/phase-one-tenancy.spec.ts src/modules/auth/server-sessions.spec.ts src/modules/auth/request-session.spec.ts src/modules/auth/authorization-policy.spec.ts src/modules/auth/role-governance.service.spec.ts src/modules/auth/role-enforcement.spec.ts src/modules/module-switches/module-switches.spec.ts",
     "test:archive": "tsx --tsconfig tsconfig.json --test src/modules/customers/customer-archive.service.spec.ts",
     "test:platform": "tsx --tsconfig tsconfig.json --test src/modules/platform/platform.service.spec.ts",
     "test:scheduling": "tsx --tsconfig tsconfig.json --test src/modules/providers/dto/list-provider-slots.dto.spec.ts src/modules/providers/providers.service.spec.ts src/modules/scheduling/schedule-cache.service.spec.ts src/modules/scheduling/scheduling.service.spec.ts",

@@ -21,6 +21,7 @@ import { UpdateCustomerDto } from "./dto/update-customer.dto";
 import { UpsertVisitReportDto } from "./dto/upsert-visit-report.dto";
 import { CustomersService } from "./customers.service";
 import { CustomerArchiveService } from "./customer-archive.service";
+import { RequireModule } from "../module-switches/require-module";
 
 @Controller("customers")
 export class CustomersController {
@@ -36,7 +37,9 @@ export class CustomersController {
     return this.customers.list(authorization);
   }
 
+  // Archive center: list, restore and purge. Archiving a client stays core.
   @Get("archive")
+  @RequireModule("archive")
   listArchived(@ServiceSession() authorization?: string) {
     return this.archive.listArchived(authorization);
   }
@@ -51,11 +54,13 @@ export class CustomersController {
   }
 
   @Post(":id/restore")
+  @RequireModule("archive")
   restoreCustomer(@Param("id") id: string, @ServiceSession() authorization?: string) {
     return this.archive.restore(id, authorization);
   }
 
   @Delete(":id/purge")
+  @RequireModule("archive")
   purgeCustomer(
     @Param("id") id: string,
     @Body() dto: PurgeCustomerDto,

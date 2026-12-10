@@ -5,6 +5,7 @@ import { CalendarRange, ChevronLeft, ChevronRight, KeyRound, Plus, UserCog } fro
 
 import { Button, Panel } from "@/components/ui";
 import { AccessRolesPanel } from "@/components/workspace/access-roles-panel";
+import { useWorkspaceModules } from "@/components/workspace/use-workspace-modules";
 import type { StaffMember } from "@/lib/domain";
 import {
   buildBlockedTimeIso,
@@ -61,6 +62,7 @@ const dayLabels = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 export function StaffPage() {
   const { data, invalidatePlanningCaches, sessionUser, workspaceBootstrap } = useWorkspaceApp();
+  const modules = useWorkspaceModules();
   const organizationId = workspaceBootstrap.context.organization.id;
   const canManageOwnerAccounts = workspaceBootstrap.context.actor.roles.includes("Owner");
   const assignableRoles = canManageOwnerAccounts
@@ -228,7 +230,7 @@ export function StaffPage() {
         <div className="flex gap-2"><Button disabled={page <= 1 || isLoading} onClick={() => setPage((value) => Math.max(1, value - 1))} variant="secondary"><ChevronLeft size={16} /> Previous</Button><Button disabled={page >= directory.pagination.pageCount || isLoading} onClick={() => setPage((value) => value + 1)} variant="secondary">Next <ChevronRight size={16} /></Button></div>
       </div>
 
-      {directory.capabilities.canManageAccess ? <AccessRolesPanel currentUser={sessionUser} locations={data.locations} staff={staffForAccess} /> : null}
+      {directory.capabilities.canManageAccess && modules.access_matrix ? <AccessRolesPanel currentUser={sessionUser} locations={data.locations} staff={staffForAccess} /> : null}
 
       {isCreateOpen ? (
         <StaffFormModal

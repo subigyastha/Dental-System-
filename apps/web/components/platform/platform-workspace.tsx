@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 
 import { KoiPageLoader } from "@/components/koi-loader";
+import { ClinicModulesPanel } from "@/components/platform/clinic-modules-panel";
 import { Button, Panel } from "@/components/ui";
 import { EmptyState, Field, Modal, inputClassName, textareaClassName } from "@/components/workspace/elements";
 import { ApiRequestError, apiFetchJson } from "@/lib/api-client";
@@ -23,8 +24,10 @@ type FeatureFlag = {
   key: string;
   enabled: boolean;
   description: string | null;
-  updatedAt: string;
+  updatedAt: string | null;
   updatedByUserId: string | null;
+  /** Clinic module switch; a missing row means on. */
+  isModule?: boolean;
 };
 
 type SupportAccessGrant = {
@@ -285,9 +288,9 @@ export function PlatformWorkspace() {
                   {features.map((feature) => (
                     <div className="grid gap-3 px-4 py-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center" key={feature.key}>
                       <div>
-                        <div className="font-medium text-[var(--foreground)]">{feature.key}</div>
+                        <div className="font-medium text-[var(--foreground)]">{feature.key}{feature.isModule ? <span className="ml-2 rounded bg-[var(--surface-muted)] px-1.5 py-0.5 text-xs font-normal text-[var(--text-muted)]">Clinic module</span> : null}</div>
                         <div className="mt-1 text-sm text-[var(--text-muted)]">{feature.description ?? "No description recorded."}</div>
-                        <div className="mt-1 text-xs text-[var(--text-muted)]">Updated {dateTime(feature.updatedAt)}</div>
+                        <div className="mt-1 text-xs text-[var(--text-muted)]">{feature.updatedAt ? `Updated ${dateTime(feature.updatedAt)}` : "Default (on), never changed"}</div>
                       </div>
                       <div className="flex flex-wrap gap-2 sm:justify-end">
                         <span className={`self-center rounded-md px-2 py-1 text-xs font-medium ${feature.enabled ? "bg-[var(--color-selected)] font-semibold text-[var(--selected-text)]" : "bg-[var(--surface-muted)] text-[var(--text-muted)]"}`}>
@@ -327,6 +330,8 @@ export function PlatformWorkspace() {
               )}
             </Panel>
           </section>
+
+          <ClinicModulesPanel />
 
           <Panel className="mt-6" title="Feature adoption">
             {metrics?.featureAdoption.length ? (

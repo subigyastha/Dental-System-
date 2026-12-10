@@ -142,6 +142,7 @@ test("workspace bootstrap has a minimal projection and no operational collection
   assert.deepEqual(Object.keys(result.context).sort(), [
     "actor",
     "capabilities",
+    "modules",
     "organization",
   ]);
   assert.deepEqual(Object.keys(result.context.actor).sort(), ["id", "name", "providerId", "roleSource", "roles"]);

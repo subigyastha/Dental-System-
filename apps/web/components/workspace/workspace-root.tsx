@@ -26,6 +26,7 @@ import {
   type ScheduleBootstrap,
 } from "@/lib/schedule-bootstrap";
 import { isPlatformOnlyUser } from "@/lib/session-routing";
+import { hiddenRouteRedirect, resolveModuleSwitches } from "@/lib/module-switches";
 import { subscribeToSessionEnd } from "@/lib/session-events";
 import {
   clearWorkspaceSessionCache,
@@ -74,12 +75,20 @@ export function WorkspaceRoot({
         return;
       }
 
+      const modules = resolveModuleSwitches(bootstrap.context.modules);
+      const hiddenRedirect = hiddenRouteRedirect(pathname, user, modules);
+      if (hiddenRedirect) {
+        // A switched-off module's route goes to the home screen.
+        router.replace(hiddenRedirect);
+        return;
+      }
+
       if (
         redirectProviderFromDashboard &&
         user.providerId &&
         ["Provider", "Assistant"].includes(user.role)
       ) {
-        router.replace("/my-schedule");
+        router.replace(modules.my_schedule ? "/my-schedule" : "/reservations");
         return;
       }
 
