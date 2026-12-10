@@ -17,7 +17,7 @@ Free-plan improvements: one coalesced sign-in wake request, 60-second sign-in/in
 - [Release CI](https://github.com/subigyastha/Dental-System-/actions/runs/38935475067): 436 passed, zero failures/skips. Fresh migration rehearsal, authenticated/cross-tenant HTTP, booking/client/finance transactions, types, lint, boundary/routes/secrets, dependency audit and standard Linux builds passed.
 - Local Node 24: 432 passed, zero failures, one HTTP test skipped. Isolated attempt could not connect to stopped local PostgreSQL. API and webpack web production builds passed; Windows Turbopack child-process startup failed. Evidence: `.codex-temp/release-20261016-*.log`.
 - Production migration 28 applied; all nine follow-up columns confirmed. All four existing reminders retained ids/statuses/dates; communication count preserved. No schema push. Existing index naming/provider-slot-default drift remains outside this release.
-- Render confirmed Free/Singapore; Supabase pooler Tokyo. Both hosting deployments succeeded at application merge SHA; public API revision matched. Twelve public post-release probes returned 200; four protected endpoints denied anonymous access with 401.
+- Render confirmed Free/Singapore; Supabase pooler Tokyo. Both hosting deployments succeeded at application merge SHA; public API revision matched. Public probes 200; protected endpoints 401 anonymously.
 - Warm Nest SELECT 1 processing approximately 366ms before versus 73ms after session pooling (80% lower). Direct readiness 469–475ms before versus 163–184ms warm after.
 
 ## Remaining
