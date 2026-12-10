@@ -58,7 +58,12 @@ import {
   type GuidedBookingStep,
 } from "@/lib/guided-booking";
 import type { ProviderSlotResponse } from "@/lib/domain";
-import { bookingDateLimits } from "@/lib/booking-window";
+import { BOOKING_LIMIT_DAYS, bookingDateLimits, isBeyondBookingLimit } from "@/lib/booking-window";
+import { apiFetchJson } from "@/lib/api-client";
+import { clinicDateTime } from "@/lib/followup-work";
+import { shortDateLabel } from "@/lib/followup-presets";
+import { staffFollowupDate } from "@/lib/staff-followup";
+import { chooseUpcomingNotice, type ClientUpcoming, type UpcomingNotice } from "@/lib/upcoming-booking";
 import { bookingTimeList, pastConfirmMessage } from "@/lib/past-booking";
 import { PastBookingPanel } from "@/components/workspace/past-booking-panel";
 
@@ -111,6 +116,14 @@ export function GuidedQuickBookFlow({
   const [pastSlot, setPastSlot] = useState<RankedBookingSlot | null>(null);
   const [pastConfirmed, setPastConfirmed] = useState(false);
   const todayKey = dateKeyInTimeZone(NEPAL_TIME_ZONE);
+  // Time-first: the held/selected time is folded to one line until staff press Change (R15).
+  const [timeListOpen, setTimeListOpen] = useState(false);
+  // R16: what the client already has coming up, from the client follow-up list.
+  const [upcoming, setUpcoming] = useState<{ clientId: string; data: ClientUpcoming | null } | null>(null);
+  const [upcomingAck, setUpcomingAck] = useState("");
+  // 60-day limit: "Add a follow-up for that date instead".
+  const [limitFollowup, setLimitFollowup] = useState<{ state: "idle" | "saving" | "saved"; error: string | null }>({ state: "idle", error: null });
+  const limitRequestId = useRef("");
   const draftRef = useRef(draft);
   const intakeMatchRequestRef = useRef<{
     controller: AbortController;
@@ -175,6 +188,54 @@ export function GuidedQuickBookFlow({
   useEffect(() => {
     setContactPickerSupported(isBookingContactPickerSupported());
   }, []);
+
+  const upcomingClientId = draft.selectedClient?.id ?? "";
+  useEffect(() => {
+    if (!upcomingClientId) return;
+    const controller = new AbortController();
+    void apiFetchJson<{ items: Array<ClientUpcoming & { customerId: string }> }>(
+      "/followups/clients?" + new URLSearchParams({ view: "all", customerId: upcomingClientId }).toString(),
+      { signal: controller.signal },
+    ).then((result) => {
+      if (!controller.signal.aborted) setUpcoming({ clientId: upcomingClientId, data: result.items.find((item) => item.customerId === upcomingClientId) ?? null });
+    }).catch(() => {
+      // The check is advisory; booking still works without it.
+      if (!controller.signal.aborted) setUpcoming({ clientId: upcomingClientId, data: null });
+    });
+    return () => controller.abort();
+  }, [upcomingClientId]);
+  const bookingDateKey = draft.selectedSlotIso ? clinicDateTime(new Date(draft.selectedSlotIso)).date : draft.date;
+  const upcomingNotice: UpcomingNotice = upcoming && upcoming.clientId === upcomingClientId ? chooseUpcomingNotice(upcoming.data, bookingDateKey) : null;
+  const upcomingBlocked = upcomingNotice?.kind === "same-day" && upcomingAck !== upcomingNotice.atIso;
+  const beyondLimit = isBeyondBookingLimit(draft.date, todayKey);
+  useEffect(() => {
+    limitRequestId.current = "";
+    setLimitFollowup({ state: "idle", error: null });
+  }, [draft.date, upcomingClientId]);
+  const upcomingStrip = upcomingNotice ? (
+    <UpcomingStrip
+      acknowledged={!upcomingBlocked}
+      clientId={upcomingClientId}
+      notice={upcomingNotice}
+      onBookAnyway={() => upcomingNotice.kind === "same-day" && setUpcomingAck(upcomingNotice.atIso)}
+    />
+  ) : null;
+
+  async function addFollowupInstead() {
+    if (!draft.selectedClient || limitFollowup.state === "saving") return;
+    if (!limitRequestId.current) limitRequestId.current = typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `limit-${Date.now()}`;
+    setLimitFollowup({ state: "saving", error: null });
+    try {
+      await apiFetchJson("/followups/clients/" + encodeURIComponent(draft.selectedClient.id) + "/actions", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "schedule", requestId: limitRequestId.current, ...staffFollowupDate(draft.date, ""), reason: "Book appointment" }),
+      });
+      setLimitFollowup({ state: "saved", error: null });
+      window.dispatchEvent(new CustomEvent("clinicflow:followup-changed", { detail: { clientId: draft.selectedClient.id } }));
+    } catch (error) {
+      setLimitFollowup({ state: "idle", error: error instanceof Error ? error.message : "The follow-up was not saved. Try again." });
+    }
+  }
 
   useEffect(() => {
     setImportedContact(null);
@@ -745,6 +806,10 @@ export function GuidedQuickBookFlow({
   }
 
   function continueFromDetails() {
+    if (beyondLimit) {
+      setFormError(`Bookings open ${BOOKING_LIMIT_DAYS} days ahead. Pick an earlier date or add a follow-up instead.`);
+      return;
+    }
     if (!durationValid) {
       setFormError("Enter a duration in 15-minute increments, from 15 to 1440 minutes.");
       return;
@@ -857,7 +922,8 @@ export function GuidedQuickBookFlow({
         pendingHold: null,
       });
       quickBook.setBusy(false);
-      quickBook.setStep("client");
+      // Hold again after the client is already chosen goes straight back to the check step.
+      quickBook.setStep(draft.selectedClient ? "ready" : draft.newClient ? (needsMatchReview(draft) ? "matches" : "ready") : "client");
     } catch (error) {
       const uncertain = isUncertainSlotHoldError(error);
       if (!uncertain) updateDraft({ pendingHold: null });
@@ -1001,6 +1067,7 @@ export function GuidedQuickBookFlow({
             draft={draft}
             locationName={bootstrap.location.name}
             onChangeTime={changeHeldTime}
+            onHoldAgain={draft.selectedSlot && !isCreatingHold ? () => void chooseRankedSlot(draft.selectedSlot!) : undefined}
             providerName={provider?.name}
             remainingSeconds={remainingSeconds}
             serviceName={procedureName}
@@ -1074,6 +1141,7 @@ export function GuidedQuickBookFlow({
             draft={draft}
             locationName={bootstrap.location.name}
             onChangeTime={changeHeldTime}
+            onHoldAgain={draft.selectedSlot && !isCreatingHold ? () => void chooseRankedSlot(draft.selectedSlot!) : undefined}
             providerName={provider?.name}
             remainingSeconds={remainingSeconds}
             serviceName={procedureName}
@@ -1086,7 +1154,7 @@ export function GuidedQuickBookFlow({
             </div>
           ) : null}
           <section>
-            <h3 className="mb-2 text-sm font-semibold" data-drawer-autofocus tabIndex={-1}>Provider</h3>
+            <h3 className="mb-2 text-sm font-semibold" data-drawer-autofocus={draft.path === "client-first" && draft.selectedClient ? undefined : true} tabIndex={-1}>Provider</h3>
             <div className="grid gap-2 sm:grid-cols-2">
               {bootstrap.providers.map((item) => (
                 <button
@@ -1110,6 +1178,7 @@ export function GuidedQuickBookFlow({
             </div>
           </section>
           <ProcedurePicker
+            autoFocus={draft.path === "client-first" && Boolean(draft.selectedClient)}
             customName={draft.customProcedureName ?? ""}
             disabled={isCreatingHold || Boolean(draft.pendingHold)}
             isCustom={isCustomProcedure}
@@ -1163,15 +1232,29 @@ export function GuidedQuickBookFlow({
                       ? "Ready. Continue to choose the Client."
                       : "Choose another available time below."}
               </p>
+              {!timeListOpen ? <button className="mt-1 min-h-10 text-sm font-medium text-[var(--accent)]" onClick={() => setTimeListOpen(true)} type="button">Change</button> : null}
             </div>
           ) : null}
+          {draft.path === "slot-first" && draft.selectedSlotIso && !timeListOpen && (draft.selectedSlot || !procedureValid) && !draft.hold ? null : (
           <section>
             <div className="mb-2 flex items-center justify-between">
               <h3 className="text-sm font-semibold">Available times</h3>
               {isLoadingSlots ? <span aria-live="polite" className="text-xs text-[var(--text-muted)]">Loading…</span> : null}
             </div>
             <InlineError message={slotError} />
-            {!procedureValid ? (
+            {beyondLimit ? (
+              <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950" role="status">
+                <p>Bookings open {BOOKING_LIMIT_DAYS} days ahead.</p>
+                {limitFollowup.state === "saved" ? (
+                  <p className="font-medium">Follow-up added for {shortDateLabel(draft.date)} (Book appointment). Call nearer the time to book.</p>
+                ) : draft.selectedClient ? (
+                  <Button loading={limitFollowup.state === "saving"} loadingLabel="Adding follow-up" onClick={() => void addFollowupInstead()} variant="secondary">Add a follow-up for {shortDateLabel(draft.date)} instead</Button>
+                ) : (
+                  <p>Choose the client first to add a follow-up for that date instead.</p>
+                )}
+                {limitFollowup.error ? <p className="text-[var(--danger)]" role="alert">{limitFollowup.error}</p> : null}
+              </div>
+            ) : !procedureValid ? (
               <p className="rounded-lg bg-[var(--surface-muted)] p-3 text-sm text-[var(--text-muted)]">
                 Choose a procedure to see live availability.
               </p>
@@ -1217,6 +1300,7 @@ export function GuidedQuickBookFlow({
               </p>
             ) : null}
           </section>
+          )}
           <Field label="Notes">
             <textarea
               className={`${inputClass} min-h-20 py-2`}
@@ -1224,6 +1308,7 @@ export function GuidedQuickBookFlow({
               value={draft.notes}
             />
           </Field>
+          {upcomingStrip}
           <InlineError message={formError} />
           {pastSlot ? (
             <div className="booking-footer sticky -bottom-5 -mx-5 space-y-3 border-t border-amber-300 bg-amber-50 px-5 py-4" role="group" aria-label="Past time">
@@ -1284,6 +1369,7 @@ export function GuidedQuickBookFlow({
             draft={draft}
             locationName={bootstrap.location.name}
             onChangeTime={changeHeldTime}
+            onHoldAgain={draft.selectedSlot && !isCreatingHold ? () => void chooseRankedSlot(draft.selectedSlot!) : undefined}
             providerName={provider?.name}
             remainingSeconds={remainingSeconds}
             serviceName={procedureName}
@@ -1406,6 +1492,7 @@ export function GuidedQuickBookFlow({
             draft={draft}
             locationName={bootstrap.location.name}
             onChangeTime={changeHeldTime}
+            onHoldAgain={draft.selectedSlot && !isCreatingHold ? () => void chooseRankedSlot(draft.selectedSlot!) : undefined}
             providerName={provider?.name}
             remainingSeconds={remainingSeconds}
             serviceName={procedureName}
@@ -1473,6 +1560,7 @@ export function GuidedQuickBookFlow({
               <p>Notes: {draft.notes.trim() || "None"}</p>
             </div>
           </details>
+          {upcomingStrip}
           <InlineError message={formError} />
           {draft.confirmationAttempt?.uncertain ? (
             <div className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
@@ -1494,6 +1582,7 @@ export function GuidedQuickBookFlow({
                 Back
               </Button>
               <Button
+                disabled={upcomingBlocked && !draft.confirmationAttempt?.uncertain}
                 loading={isSaving}
                 loadingLabel="Booking appointment"
                 onClick={() => void submitBooking()}
@@ -1524,6 +1613,7 @@ export function GuidedQuickBookFlow({
           draft={draft}
           locationName={bootstrap.location.name}
           onChangeTime={changeHeldTime}
+            onHoldAgain={draft.selectedSlot && !isCreatingHold ? () => void chooseRankedSlot(draft.selectedSlot!) : undefined}
           providerName={provider?.name}
           remainingSeconds={remainingSeconds}
           serviceName={procedureName}
@@ -1705,6 +1795,7 @@ function HoldStatus({
   draft,
   locationName,
   onChangeTime,
+  onHoldAgain,
   providerName,
   remainingSeconds,
   serviceName,
@@ -1713,6 +1804,7 @@ function HoldStatus({
   draft: GuidedBookingDraft;
   locationName: string;
   onChangeTime: () => void;
+  onHoldAgain?: () => void;
   providerName?: string;
   remainingSeconds: number;
   serviceName?: string;
@@ -1739,12 +1831,12 @@ function HoldStatus({
     </p>;
   }
 
+  const when = new Date(hold.startsAtIso).toLocaleString("en-GB", { weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "Asia/Kathmandu" }).replace(",", "");
+  // R15 time-first: one folded line; amber with "Hold again" once the hold ends.
   return (
     <section
-      className={`rounded-lg border p-3 text-sm ${
-        expired
-          ? "border-rose-200 bg-rose-50"
-          : "border-emerald-200 bg-emerald-50"
+      className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3 text-sm ${
+        expired ? "border-amber-300 bg-amber-50 text-amber-950" : "border-[var(--selected-border)] bg-[var(--accent-soft)]"
       }`}
       ref={expiryAlertRef}
       role={expired ? "alert" : "status"}
@@ -1753,36 +1845,50 @@ function HoldStatus({
       <span aria-live="polite" className="sr-only">
         {announcement}
       </span>
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <p className="font-semibold">
-            {expired ? "This hold expired" : "Selected time held"}
-          </p>
-          <p className="mt-1 text-xs text-[var(--text-muted)]">
-            {new Date(hold.startsAtIso).toLocaleString("en-NP", {
-              dateStyle: "medium",
-              timeStyle: "short",
-              timeZone: "Asia/Kathmandu",
-            })}
-          </p>
-          <p className="mt-1 text-xs text-[var(--text-muted)]">
-            {[providerName, serviceName, locationName]
-              .filter(Boolean)
-              .join(" · ")}
-          </p>
-          {!expired ? (
-            <p className="mt-1 font-semibold tabular-nums">
-              Time held: {formatHoldCountdown(liveRemainingSeconds)}
-            </p>
-          ) : (
-            <p className="mt-1">Your other details are still saved.</p>
-          )}
-        </div>
-        <Button onClick={onChangeTime} variant="ghost">
-          {expired ? "Choose another time" : "Change time"}
-        </Button>
-      </div>
+      <p className="min-w-0">
+        <span className="font-semibold">{when}</span>
+        {[providerName, serviceName].filter(Boolean).map((part) => ` · ${part}`).join("")}
+        {expired ? " · hold ended" : <span className="tabular-nums"> · held {formatHoldCountdown(liveRemainingSeconds)}</span>}
+        <span className="sr-only"> at {locationName}</span>
+      </p>
+      <span className="flex gap-1">
+        {expired && onHoldAgain ? <Button onClick={onHoldAgain} variant="secondary">Hold again</Button> : null}
+        <Button onClick={onChangeTime} variant="ghost">Change</Button>
+      </span>
     </section>
+  );
+}
+
+function UpcomingStrip({ acknowledged, clientId, notice, onBookAnyway }: { acknowledged: boolean; clientId: string; notice: NonNullable<UpcomingNotice>; onBookAnyway: () => void }) {
+  const viewHref = "/clients/" + encodeURIComponent(clientId);
+  if (notice.kind === "same-day") {
+    const time = clinicDateTime(new Date(notice.atIso)).time;
+    return (
+      <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950" role="status">
+        <p className="font-medium">Already booked today {time}.{acknowledged ? " Booking another visit anyway." : ""}</p>
+        {!acknowledged ? (
+          <div className="flex flex-wrap gap-2">
+            <a className="inline-flex min-h-10 items-center rounded-md border border-amber-300 bg-white px-3 font-medium" href={viewHref} rel="noopener" target="_blank">View that visit</a>
+            <Button onClick={onBookAnyway} variant="secondary">Book anyway</Button>
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+  if (notice.kind === "other-day") {
+    const at = clinicDateTime(new Date(notice.atIso));
+    return (
+      <p className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--selected-border)] bg-[var(--accent-soft)] p-3 text-sm" role="status">
+        <span>Next visit {shortDateLabel(at.date, at.time)}</span>
+        <a className="font-medium text-[var(--accent)] underline" href={viewHref} rel="noopener" target="_blank">View</a>
+      </p>
+    );
+  }
+  const due = clinicDateTime(new Date(notice.dueAtIso));
+  return (
+    <p className="rounded-lg border border-[var(--selected-border)] bg-[var(--accent-soft)] p-3 text-sm" role="status">
+      Follow-up planned {shortDateLabel(due.date, notice.dateOnly === false || (notice.dateOnly !== true && due.time !== "00:00") ? due.time : undefined)}. Booking will close it.
+    </p>
   );
 }
 
@@ -1835,13 +1941,13 @@ function Footer({ children }: { children: ReactNode }) {
 }
 
 /** One picker for catalog services and a one-off "Other" procedure (replaces the type select + service select). */
-function ProcedurePicker({ services, selectedServiceId, isCustom, customName, disabled, onChooseService, onChooseCustom, onCustomName }: {
-  services: Array<{ id: string; name: string; durationMinutes: number }>; selectedServiceId: string; isCustom: boolean; customName: string; disabled: boolean;
+function ProcedurePicker({ autoFocus = false, services, selectedServiceId, isCustom, customName, disabled, onChooseService, onChooseCustom, onCustomName }: {
+  autoFocus?: boolean; services: Array<{ id: string; name: string; durationMinutes: number }>; selectedServiceId: string; isCustom: boolean; customName: string; disabled: boolean;
   onChooseService: (service: { id: string; durationMinutes: number }) => void; onChooseCustom: () => void; onCustomName: (value: string) => void;
 }) {
   const chip = (selected: boolean) => `min-h-10 rounded-full border px-3 text-sm font-medium disabled:opacity-50 ${selected ? "border-[var(--selected-border)] bg-[var(--accent-soft)] text-[var(--selected-text)]" : "border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--color-hover)]"}`;
   return <fieldset className="space-y-2">
-    <legend className="mb-2 text-sm font-medium">Procedure <span className="text-[var(--danger)]">*</span></legend>
+    <legend className="mb-2 text-sm font-medium" data-drawer-autofocus={autoFocus || undefined} tabIndex={autoFocus ? -1 : undefined}>Procedure <span className="text-[var(--danger)]">*</span></legend>
     <div className="flex flex-wrap gap-2">
       {services.map((service) => <button key={service.id} type="button" aria-pressed={!isCustom && selectedServiceId === service.id} className={chip(!isCustom && selectedServiceId === service.id)} disabled={disabled} onClick={() => onChooseService(service)}>{service.name} <span className="text-[var(--text-muted)]">· {service.durationMinutes} min</span></button>)}
       <button type="button" aria-pressed={isCustom} className={chip(isCustom)} disabled={disabled} onClick={onChooseCustom}>Other</button>

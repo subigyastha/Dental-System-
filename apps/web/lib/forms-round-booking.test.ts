@@ -38,3 +38,24 @@ test("past booking request follows the S6 contract", () => {
   assert.throws(() => buildPastAppointmentRequest({ ...base, durationMinutes: 40, outcome: "Completed" }, now), /steps of 15/);
   assert.throws(() => buildPastAppointmentRequest({ ...base, startsAtIso: "2026-12-10T13:00:00+05:45", outcome: "Completed" }, now), /not passed/);
 });
+
+import { chooseUpcomingNotice } from "./upcoming-booking";
+import { bookingDateLimits, isBeyondBookingLimit } from "./booking-window";
+
+test("upcoming strip: a booking on the chosen day warns, another day informs, else the open follow-up", () => {
+  const followup = { id: "t1", dueAtIso: "2026-12-15T00:00:00+05:45", dateOnly: true, reason: "Check healing" };
+  assert.deepEqual(chooseUpcomingNotice({ upcomingVisitAtIso: "2026-12-10T04:15:00.000Z", upcomingFollowup: followup }, "2026-12-10"), { kind: "same-day", atIso: "2026-12-10T04:15:00.000Z" });
+  assert.equal(chooseUpcomingNotice({ upcomingVisitAtIso: "2026-12-12T04:15:00.000Z" }, "2026-12-10")?.kind, "other-day");
+  // 23:30 UTC on 9 Dec is 10 Dec 05:15 in Kathmandu: still the same clinic day.
+  assert.equal(chooseUpcomingNotice({ upcomingVisitAtIso: "2026-12-09T23:30:00.000Z" }, "2026-12-10")?.kind, "same-day");
+  assert.deepEqual(chooseUpcomingNotice({ upcomingVisitAtIso: null, upcomingFollowup: followup }, "2026-12-10"), { kind: "followup", dueAtIso: followup.dueAtIso, dateOnly: true, taskId: "t1" });
+  assert.equal(chooseUpcomingNotice({ upcomingVisitAtIso: null, upcomingFollowup: null }, "2026-12-10"), null);
+  assert.equal(chooseUpcomingNotice(null, "2026-12-10"), null);
+});
+
+test("bookings open 60 days ahead and past bookings reach 30 days back", () => {
+  assert.deepEqual(bookingDateLimits("2026-12-10"), { min: "2026-11-10", max: "2027-02-08" });
+  assert.equal(isBeyondBookingLimit("2027-02-08", "2026-12-10"), false);
+  assert.equal(isBeyondBookingLimit("2027-02-09", "2026-12-10"), true);
+  assert.equal(isBeyondBookingLimit("", "2026-12-10"), false);
+});
