@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Button } from "@/components/ui";
 import { apiFetchJson, ApiRequestError } from "@/lib/api-client";
 import { requestErrorMessage } from "@/lib/request-error";
@@ -24,7 +25,8 @@ export function WhatsappButton({ context, onSaved }: { context: WhatsappContext;
   if (!context.number) return <Button variant="secondary" disabled>WhatsApp: no mobile</Button>;
   return <>
     <Button variant="secondary" onClick={() => setOpen(true)}>WhatsApp</Button>
-    {open ? <WhatsappDrawer context={context} onClose={() => setOpen(false)} onSaved={message => { setOpen(false); onSaved(message); }} /> : null}
+    {/* Portal: table cells style every descendant button full-width, which would stretch the drawer's controls. */}
+    {open ? createPortal(<WhatsappDrawer context={context} onClose={() => setOpen(false)} onSaved={message => { setOpen(false); onSaved(message); }} />, document.body) : null}
   </>;
 }
 
