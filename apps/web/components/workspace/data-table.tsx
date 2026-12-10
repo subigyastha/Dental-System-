@@ -8,19 +8,21 @@ export type TableColumn = { key: string; label: string; sortable?: boolean; clas
 
 const toolbarInput = "h-10 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 text-sm text-[var(--foreground)] outline-none focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--focus-ring)]";
 
-/** One-line toolbar (Soulful DataTable): search, filters, then sort on the right. Labels stay for screen readers. */
+/** Soulful DataTable toolbar: search on its own full-width line, then filters with sort on the right. Labels stay for screen readers. */
 export function DataTableControls({ search, onSearch, searchLabel = "Search", placeholder, sort, sortOptions, onSort, children, onReset }: {
   search: string; onSearch: (value: string) => void; searchLabel?: string; placeholder?: string;
   sort: TableSort; sortOptions: Array<{ value: string; label: string }>; onSort: (value: TableSort) => void;
   children?: ReactNode; onReset: () => void;
 }) {
-  return <div className="flex flex-wrap items-center gap-2" aria-label="List controls">
-    <label className="min-w-0 flex-1 sm:max-w-72"><span className="sr-only">{searchLabel}</span><input className={toolbarInput + " w-full"} maxLength={100} value={search} placeholder={placeholder ?? searchLabel} onChange={event => onSearch(event.target.value)} /></label>
+  return <div className="space-y-2" role="group" aria-label="List controls">
+    <label className="block min-w-0"><span className="sr-only">{searchLabel}</span><input type="search" className={toolbarInput + " w-full"} maxLength={100} value={search} placeholder={placeholder ?? searchLabel} onChange={event => onSearch(event.target.value)} /></label>
+    <div className="flex flex-wrap items-center gap-2">
     {children}
     <span className="hidden flex-1 sm:block" />
     <label><span className="sr-only">Sort by</span><select className={toolbarInput} value={sort.key} onChange={event => onSort({ ...sort, key: event.target.value })}>{sortOptions.map(option => <option key={option.value} value={option.value}>Sort: {option.label}</option>)}</select></label>
     <button type="button" className={toolbarInput + " min-w-10 font-medium"} aria-label={`Order: ${sort.direction === "asc" ? "Ascending" : "Descending"}`} title="Change order" onClick={() => onSort({ ...sort, direction: sort.direction === "asc" ? "desc" : "asc" })}>{sort.direction === "asc" ? "↑" : "↓"}</button>
     <Button variant="ghost" onClick={onReset}>Reset filters</Button>
+    </div>
   </div>;
 }
 
