@@ -103,7 +103,8 @@ test("client suggestions are bounded, active, tenant/location scoped reads and e
   const queries: Array<Record<string, unknown>> = [];
   const session = { ...actor, effectiveRoleScopes: [{ role: "Receptionist", locationId: "location" }] };
   const service = new StaffFollowupsService({
-    customer: { findMany: async (args: Record<string, unknown>) => { queries.push(args); return [{ id: "client", fullName: "Client", phone: "9800000000", patientCode: "CL-1", appointments: [visit], followUpTasks: [] }]; } },
+    customer: { findMany: async (args: Record<string, unknown>) => { queries.push(args); return [{ id: "client", fullName: "Client", phone: "9800000000", patientCode: "CL-1", phones: [], appointments: [visit], followUpTasks: [] }]; } },
+    organization: { findUnique: async ({ where }: { where: { id: string } }) => { assert.equal(where.id, "clinic"); return { name: "Koi Clinic", phone: "01-4412345" }; } },
     appointment: { findMany: async () => [] },
     followUpTask: { findMany: async () => [] },
     $queryRaw: async (sql: { strings: string[]; values: unknown[] }) => {
@@ -112,7 +113,8 @@ test("client suggestions are bounded, active, tenant/location scoped reads and e
     },
   } as never, { requireSession: async () => session } as never);
   const result = await service.clients({ view: "recent", query: "Client" });
-  assert.equal(result.items.length, 1); assert.equal(result.items[0].lastAttemptAtIso, null); assert.equal(result.items[0].nextContactAtIso, null);
+  assert.equal(result.items.length, 1); assert.equal(result.items[0].lastAttemptAtIso, null);
+  assert.equal(result.items[0].whatsappNumber, "+9779800000000"); assert.deepEqual(result.clinic, { name: "Koi Clinic", phone: "01-4412345" }); assert.equal(result.items[0].nextContactAtIso, null);
   const args = queries[0] as { take: number; where: { organizationId: string; archivedAt: null; mergedIntoCustomerId: null; appointments: { some: { locationId: unknown; startsAt: { lte: Date } } } };
     select: { appointments: { where: { startsAt: { lte: Date } } } } };
   assert.equal(args.take, 26); assert.equal(args.where.organizationId, "clinic"); assert.equal(args.where.archivedAt, null); assert.equal(args.where.mergedIntoCustomerId, null);
