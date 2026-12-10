@@ -1,5 +1,6 @@
-import { DashboardPage } from "@/components/workspace/dashboard-page";
+import { redirect } from "next/navigation";
 
+/** The old Overview is now Today (docs/55 step 2). */
 export default function DashboardRoute() {
-  return <DashboardPage />;
+  redirect("/today");
 }

@@ -48,7 +48,6 @@ export function WorkspaceRoot({
   const router = useRouter();
   const pathname = usePathname();
   const dataPolicy = workspaceDataPolicy(pathname);
-  const redirectProviderFromDashboard = pathname === "/dashboard";
   const [data, setData] = useState<OperationalData | null>(null);
   const [workspaceBootstrap, setWorkspaceBootstrap] =
     useState<WorkspaceBootstrap | null>(null);
@@ -76,19 +75,10 @@ export function WorkspaceRoot({
       }
 
       const modules = resolveModuleSwitches(bootstrap.context.modules);
-      const hiddenRedirect = hiddenRouteRedirect(pathname, user, modules);
+      const hiddenRedirect = hiddenRouteRedirect(pathname, modules);
       if (hiddenRedirect) {
         // A switched-off module's route goes to the home screen.
         router.replace(hiddenRedirect);
-        return;
-      }
-
-      if (
-        redirectProviderFromDashboard &&
-        user.providerId &&
-        ["Provider", "Assistant"].includes(user.role)
-      ) {
-        router.replace(modules.my_schedule ? "/my-schedule" : "/reservations");
         return;
       }
 
@@ -96,8 +86,11 @@ export function WorkspaceRoot({
       setWorkspaceBootstrap(bootstrap);
       setData(minimalOperationalData(bootstrap));
       if (dataPolicy === "schedule-bootstrap" && scheduleRequest) {
-        const scheduleResponse = await scheduleRequest;
-        setData(
+        // Today still works without the provider list (roles without schedule access).
+        const scheduleResponse = pathname.startsWith("/today")
+          ? await scheduleRequest.catch(() => null)
+          : await scheduleRequest;
+        if (scheduleResponse) setData(
           scheduleOperationalData(
             bootstrap,
             unwrapScheduleBootstrap(scheduleResponse),
@@ -118,7 +111,7 @@ export function WorkspaceRoot({
         "Clinic data is temporarily unavailable. Check your connection and try again.",
       );
     }
-  }, [dataPolicy, pathname, redirectProviderFromDashboard, router]);
+  }, [dataPolicy, pathname, router]);
 
   useEffect(() => {
     void loadWorkspace();

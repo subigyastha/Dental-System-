@@ -4,91 +4,83 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import {
-  applyOptimisticDashboardStatus,
-  BootstrapAppointments,
-  dashboardBootstrapError,
-  unwrapDashboardBootstrap,
-  type DashboardBootstrap,
+  TodayAppointmentList,
+  TodayFollowupList,
+  todayActionLabel,
+  todayAppointments,
+  todayFollowups,
 } from "./dashboard-page";
-import { ApiRequestError } from "@/lib/api-client";
+import type { FollowupWorkTask } from "./followup-work-queue";
+import type { Appointment, AppointmentStatus } from "@/lib/domain";
 
-const bootstrap: DashboardBootstrap = {
-  context: {
-    organization: { id: "org-1", name: "Clinic", timezone: "Asia/Kathmandu", primaryCalendar: "AD" },
-    actor: { id: "user-1", name: "Owner", roles: ["Owner"], roleSource: "assignments", capabilities: [] },
-  },
-  summary: { activeClientCount: 2, appointmentsNext24Hours: 1, overdueFollowUpCount: 0, generatedAtIso: "2026-07-18T00:00:00.000Z" },
-  schedule: { items: [], page: { limit: 12, count: 0, hasMore: false } },
-  followUps: { items: [], page: { limit: 12, count: 0, hasMore: false } },
-};
-
-test("dashboard uses the v1 envelope and rejects unknown response versions", () => {
-  assert.equal(unwrapDashboardBootstrap({ data: bootstrap, meta: { apiVersion: "v1" } }), bootstrap);
-  assert.throws(
-    () => unwrapDashboardBootstrap({ data: bootstrap, meta: { apiVersion: "v2" as "v1" } }),
-    /unsupported response/,
-  );
+const appointment = (id: string, startsAtIso: string, status: AppointmentStatus): Appointment => ({
+  id, organizationId: "org-1", customerId: `client-${id}`, providerId: "provider-1", serviceIds: [],
+  startsAtIso, durationMinutes: 30, bufferMinutes: 0, status, priority: "Normal", chair: "", notes: "",
+  communicationState: "Unconfirmed", clientSummary: { id: `client-${id}`, name: `Client ${id}` },
+  providerSummary: { id: "provider-1", name: "Dr Rai", color: "#000" },
 });
 
-test("dashboard renders permission failures as a persistent error state", () => {
-  assert.equal(
-    dashboardBootstrapError(new ApiRequestError("forbidden", 403)),
-    "You do not have permission to view this dashboard.",
-  );
+const task = (id: string, dueAtIso: string, extra: Partial<FollowupWorkTask> = {}): FollowupWorkTask => ({
+  id, customerId: `client-${id}`, appointmentId: null, type: "Recall", status: "Open", summary: "Recall",
+  nextAction: "Call", dueAtIso, updatedAtIso: dueAtIso, canManage: true,
+  client: { name: `Client ${id}`, phone: "9800000000", code: null }, visit: null, lastResponse: null, ...extra,
 });
 
-test("dashboard status updates are optimistic and remove completed work", () => {
-  const withAppointment: DashboardBootstrap = {
-    ...bootstrap,
-    schedule: {
-      items: [
-        {
-          id: "appointment-1",
-          startsAtIso: "2026-08-15T04:15:00.000Z",
-          endsAtIso: "2026-08-15T05:15:00.000Z",
-          status: "Scheduled",
-          priority: "Normal",
-          client: { id: "client-1", name: "Client", clientCode: "CL-1" },
-          provider: { id: "provider-1", name: "Provider" },
-          location: { id: "location-1", name: "Main" },
-        },
-      ],
-      page: { limit: 12, count: 1, hasMore: false },
-    },
-  };
-
-  const confirmed = applyOptimisticDashboardStatus(
-    withAppointment,
-    "appointment-1",
-    "Confirmed",
-  );
-  assert.equal(confirmed.schedule.items[0]?.status, "Confirmed");
-  assert.equal(confirmed.summary.appointmentsNext24Hours, 1);
-
-  const checkedIn = applyOptimisticDashboardStatus(confirmed, "appointment-1", "CheckedIn");
-  assert.equal(checkedIn.schedule.items[0]?.status, "CheckedIn");
-  assert.equal(checkedIn.summary.appointmentsNext24Hours, 1);
-
-  const completed = applyOptimisticDashboardStatus(
-    withAppointment,
-    "appointment-1",
-    "Completed",
-  );
-  assert.equal(completed.schedule.items.length, 0);
-  assert.equal(completed.schedule.page.count, 0);
-  assert.equal(completed.summary.appointmentsNext24Hours, 0);
+test("Today lists what is still to come in time order and counts the day", () => {
+  const groups = todayAppointments([
+    appointment("b", "2026-12-10T06:00:00.000Z", "Confirmed"),
+    appointment("a", "2026-12-10T04:00:00.000Z", "CheckedIn"),
+    appointment("c", "2026-12-10T03:00:00.000Z", "Completed"),
+    appointment("d", "2026-12-10T05:00:00.000Z", "Cancelled"),
+  ]);
+  assert.deepEqual(groups.upcoming.map((item) => item.id), ["a", "b"]);
+  assert.deepEqual(groups.done.map((item) => item.id), ["c"]);
+  assert.deepEqual(groups.counts, { booked: 3, toCome: 2, here: 1, done: 1 });
 });
 
-test("Dashboard shows direct completion after check-in and a client profile link", () => {
-  const html = renderToStaticMarkup(createElement(BootstrapAppointments, {
-    appointments: [{
-      id: "appointment-1", startsAtIso: "2026-10-08T04:15:00.000Z", endsAtIso: "2026-10-08T04:45:00.000Z",
-      status: "CheckedIn", priority: "Normal", client: { id: "client-1", name: "Client", clientCode: null },
-      provider: { id: "provider-1", name: "Provider" }, location: null,
-    }],
-    hasMore: false, isUpdatingId: null, onAction: () => undefined, timezone: "Asia/Kathmandu",
+test("status steps are short labels that open the details drawer", () => {
+  assert.equal(todayActionLabel("Scheduled"), "Confirm");
+  assert.equal(todayActionLabel("Confirmed"), "Check in");
+  assert.equal(todayActionLabel("CheckedIn"), "Complete");
+  assert.equal(todayActionLabel("Completed"), "Open");
+
+  const html = renderToStaticMarkup(createElement(TodayAppointmentList, {
+    upcoming: [appointment("a", "2026-12-10T04:15:00.000Z", "Confirmed")],
+    done: [], canBook: true, onBook: () => undefined, onOpen: () => undefined,
   }));
-  assert.match(html, /Complete appointment/);
-  assert.match(html, /href="\/clients\/client-1"/);
-  assert.doesNotMatch(html, /Start appointment/);
+  assert.match(html, /Client a/);
+  assert.match(html, /Check in/);
+  assert.match(html, /10:00/);
+});
+
+test("an empty day offers booking", () => {
+  const html = renderToStaticMarkup(createElement(TodayAppointmentList, {
+    upcoming: [], done: [], canBook: true, onBook: () => undefined, onOpen: () => undefined,
+  }));
+  assert.match(html, /No appointments today/);
+  assert.match(html, /Book appointment/);
+});
+
+test("follow-ups due now put timed ones first, then whole-day, then overdue", () => {
+  const items = todayFollowups(
+    [
+      task("whole-day", "2026-12-09T18:15:00.000Z", { dateOnly: true }),
+      task("late", "2026-12-10T09:00:00.000Z", { dateOnly: false }),
+      task("early", "2026-12-10T04:00:00.000Z", { dateOnly: false }),
+      task("done", "2026-12-10T05:00:00.000Z", { dateOnly: false, status: "Done" }),
+    ],
+    [task("old", "2026-12-08T04:00:00.000Z", { dateOnly: false })],
+  );
+  assert.deepEqual(items.map((item) => item.id), ["early", "late", "whole-day", "old"]);
+  assert.deepEqual(items.map((item) => item.overdue), [false, false, false, true]);
+});
+
+test("follow-up rows offer Log and Book only to staff who can act on them", () => {
+  const items = todayFollowups([task("mine", "2026-12-10T04:00:00.000Z", { dateOnly: false })], [task("other", "2026-12-08T04:00:00.000Z", { canManage: false })]);
+  const html = renderToStaticMarkup(createElement(TodayFollowupList, { items, hasMore: true, onLog: () => undefined, onBook: () => undefined }));
+  assert.equal(html.match(/>Log</g)?.length, 1);
+  assert.equal(html.match(/>Book</g)?.length, 1);
+  assert.match(html, /Overdue/);
+  assert.match(html, /href="tel:9800000000"/);
+  assert.match(html, /href="\/followups"/);
 });
