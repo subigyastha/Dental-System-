@@ -123,12 +123,12 @@ export function FollowupWorkTable({ items, onOpen, onBook, onSchedule, onHistory
   return <DataTable caption="Follow-up work list, one task per visit or recall" sort={sort} onSort={onSort} columns={[
     { key: "client", label: "Client / contact", sortable: true, className: "sm:w-[19%]" }, { key: "visit", label: "Visit / reason", className: "hidden sm:table-cell" },
     { key: "response", label: "Last response", className: "hidden sm:table-cell" }, { key: "due", label: "Next action", sortable: true, className: "hidden sm:table-cell" },
-    { key: "status", label: "Status", sortable: true, className: "hidden sm:table-cell sm:w-32" }, { key: "action", label: "Action", className: "sm:w-[12.5rem]" },
+    { key: "status", label: "Status", sortable: true, className: "hidden sm:table-cell sm:w-32" }, { key: "action", label: "Action", className: "sm:w-[16.5rem]" },
   ]}>{items.map(task => {
     const open = task.status !== "Done" && task.canManage;
     const late = isLate(task);
+    const needsAppointment = task.lastResponse?.response === "appointment_needed";
     const menu = [
-      ...(open && onBook ? [{ label: "Book appointment", onSelect: () => onBook(task) }] : []),
       ...(open && onSchedule ? [{ label: "Reschedule", onSelect: () => onSchedule(task.id) }] : []),
       ...(open && onHistory ? [{ label: "View history", onSelect: () => onHistory(task.id) }] : []),
     ];
@@ -139,9 +139,9 @@ export function FollowupWorkTable({ items, onOpen, onBook, onSchedule, onHistory
       <td className="hidden break-words px-4 py-3 sm:table-cell"><p className={late ? "font-semibold text-[var(--danger)]" : "font-medium text-[var(--foreground)]"}>{task.status === "Done" ? "Finished" : dateTime(task.dueAtIso, task.dateOnly)}{late ? " · late" : ""}</p><p className="line-clamp-1 text-sm text-[var(--text-muted)]" title={task.nextAction}>{task.nextAction}</p></td>
       <td className="hidden px-4 py-3 sm:table-cell"><StatusChip tone={statusTone(task.status)}>{statusLabel(task.status)}</StatusChip></td>
       <td className="px-3 py-3 sm:px-4"><p className="mb-1 sm:hidden"><StatusChip tone={statusTone(task.status)}>{statusLabel(task.status)}</StatusChip></p><div className="flex items-center gap-1">
-        {open && task.lastResponse?.response === "appointment_needed" && onBook ? <Button className="h-10 px-3" onClick={() => onBook(task)}>Book appointment</Button> : null}
-        <Button className="h-10 px-3" onClick={() => onOpen(task.id)} variant="secondary">{open ? "Log follow-up" : "View history"}</Button>
-        <RowMenu label={`More actions for ${task.client.name}`} items={open && task.lastResponse?.response === "appointment_needed" ? menu.filter(item => item.label !== "Book appointment") : menu} />
+        {open && onBook ? <Button className="h-10 px-3" variant={needsAppointment ? "primary" : "secondary"} onClick={() => onBook(task)}>Book<span className="sr-only"> appointment for {task.client.name}</span></Button> : null}
+        <Button className="h-10 whitespace-nowrap px-3" onClick={() => onOpen(task.id)} variant="secondary">{open ? "Log follow-up" : "View history"}</Button>
+        <RowMenu label={`More actions for ${task.client.name}`} items={menu} />
       </div></td>
     </tr>;
   })}</DataTable>;
@@ -158,7 +158,7 @@ export function FollowupStatusBoard({ items, counts, onOpen, onSchedule, onBook 
         <p className="break-words">{task.client.phone || "No phone recorded"}</p><p className="break-words">{task.summary}</p>
         <p>Due: {dateTime(task.dueAtIso, task.dateOnly)}</p><p className="break-words text-[var(--text-muted)]">{task.nextAction}</p>
         {task.lastResponse ? <div className="break-words border-t border-[var(--border)] pt-2"><p>{task.lastResponse.label}</p>{task.lastResponse.note ? <p className="mt-1 whitespace-pre-wrap text-[var(--text-muted)]">{task.lastResponse.note}</p> : null}<p className="mt-1 text-xs text-[var(--text-muted)]">{dateTime(task.lastResponse.atIso)}</p></div> : <p className="text-[var(--text-muted)]">No response recorded</p>}
-        <div className="flex flex-wrap gap-2">{task.canManage && task.status !== "Done" ? <>{task.lastResponse?.response === "appointment_needed" && onBook ? <Button onClick={() => onBook(task)}>Book appointment</Button> : null}<Button onClick={() => onOpen(task.id)}>Log follow-up</Button><Button variant="ghost" onClick={() => onSchedule(task.id)}>Reschedule</Button></> : <Button variant="secondary" onClick={() => onOpen(task.id)}>View history</Button>}</div>
+        <div className="flex flex-wrap gap-2">{task.canManage && task.status !== "Done" ? <>{onBook ? <Button variant={task.lastResponse?.response === "appointment_needed" ? "primary" : "secondary"} onClick={() => onBook(task)}>Book<span className="sr-only"> appointment for {task.client.name}</span></Button> : null}<Button variant="secondary" onClick={() => onOpen(task.id)}>Log follow-up</Button><Button variant="ghost" onClick={() => onSchedule(task.id)}>Reschedule</Button></> : <Button variant="secondary" onClick={() => onOpen(task.id)}>View history</Button>}</div>
       </article>)}</div>
       {!tasks.length ? <p className="text-sm text-[var(--text-muted)]">{counts[status] ? "More records available. Use Load more follow-ups below." : "No matching follow-ups."}</p> : null}
     </section>;

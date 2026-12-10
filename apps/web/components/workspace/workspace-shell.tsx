@@ -31,6 +31,7 @@ import {
   MobileWorkspaceMoreSheet,
 } from "@/components/workspace/mobile-workspace-nav";
 import { useWorkspaceApp } from "@/components/workspace/app-state";
+import { GlobalClientSearch } from "@/components/workspace/global-client-search";
 import { QuickBookSurface } from "@/components/workspace/quick-book-surface";
 import { useQuickBook } from "@/components/workspace/quick-book-provider";
 import {
@@ -339,10 +340,11 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
                 ) : null}
               </div>
 
-              <div className="flex shrink-0 items-center gap-1.5">
+              <div className="flex min-w-0 flex-1 items-center justify-end gap-1.5">
+                <GlobalClientSearch />
                 {canQuickBook ? (
                   <button
-                    className="hidden h-9 items-center gap-2 rounded-md bg-[var(--accent)] px-3 text-sm font-semibold text-white transition hover:bg-[var(--accent-strong)] lg:inline-flex"
+                    className="hidden h-9 shrink-0 items-center gap-2 rounded-md bg-[var(--accent)] px-3 text-sm font-semibold text-white transition hover:bg-[var(--accent-strong)] lg:inline-flex"
                     onClick={() => openQuickBook()}
                     type="button"
                   >

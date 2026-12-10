@@ -50,12 +50,24 @@ test("compact appointment/client follow-up summary shows a plan or a clear sched
   assert.match(planned, /Next follow-up/); assert.match(planned, /Doctor requested check-in/); assert.doesNotMatch(planned, /No upcoming follow-up/);
 });
 
-test("an actionable appointment-needed task offers direct booking without recording another attempt", () => {
+test("every open row shows a visible Book button next to Log follow-up; closed or read-only rows do not", () => {
+  const html = renderToStaticMarkup(createElement(FollowupWorkTable, { items: [task], onOpen: () => undefined, onBook: () => undefined, onSchedule: () => undefined, onHistory: () => undefined }));
+  assert.match(html, />Book<span class="sr-only"> appointment for Test client<\/span><\/button>/); assert.match(html, /Log follow-up/);
+  assert.ok(html.indexOf(">Book<") < html.indexOf("Log follow-up"), "Book sits before Log follow-up");
+  assert.match(html, /aria-haspopup="menu"/);
   const appointmentTask = { ...task, status: "Open", lastResponse: { ...task.lastResponse!, response: "appointment_needed", label: "Appointment needed" } };
-  const html = renderToStaticMarkup(createElement(FollowupWorkTable, { items: [appointmentTask], onOpen: () => undefined, onBook: () => undefined }));
-  assert.match(html, /Book appointment/); assert.match(html, /Log follow-up/);
-  const closed = renderToStaticMarkup(createElement(FollowupWorkTable, { items: [{ ...appointmentTask, status: "Done" }], onOpen: () => undefined, onBook: () => undefined }));
-  assert.doesNotMatch(closed, /Book appointment/);
+  assert.match(renderToStaticMarkup(createElement(FollowupWorkTable, { items: [appointmentTask], onOpen: () => undefined, onBook: () => undefined })), />Book<span/);
+  for (const changes of [{ status: "Done" }, { canManage: false }]) {
+    const closed = renderToStaticMarkup(createElement(FollowupWorkTable, { items: [{ ...task, ...changes }], onOpen: () => undefined, onBook: () => undefined }));
+    assert.doesNotMatch(closed, />Book<|Book appointment/);
+  }
+  const noBooking = renderToStaticMarkup(createElement(FollowupWorkTable, { items: [task], onOpen: () => undefined }));
+  assert.doesNotMatch(noBooking, />Book</);
+});
+
+test("status board cards offer the same Book, Log follow-up and Reschedule actions", () => {
+  const html = renderToStaticMarkup(createElement(FollowupStatusBoard, { items: [task], counts: { Waiting: 1 }, onOpen: () => undefined, onSchedule: () => undefined, onBook: () => undefined }));
+  assert.match(html, />Book<span class="sr-only"> appointment for Test client/); assert.match(html, /Log follow-up/); assert.match(html, /Reschedule/);
 });
 
 test("shared table headers expose server sort direction and the same toolbar supports filtering", () => {
@@ -65,6 +77,9 @@ test("shared table headers expose server sort direction and the same toolbar sup
   const toolbar = renderToStaticMarkup(createElement(DataTableControls, { search: "Test", onSearch: () => undefined,
     sort: { key: "client", direction: "desc" }, sortOptions: [{ value: "client", label: "Client" }], onSort: () => undefined, onReset: () => undefined }));
   assert.match(toolbar, /Sort by/); assert.match(toolbar, /Order/); assert.match(toolbar, /Reset filters/); assert.match(toolbar, /value="Test"/);
+  // R10: search sits on its own full-width line, before the filter/sort row.
+  assert.match(toolbar, /<label class="block min-w-0"><span class="sr-only">Search<\/span><input type="search" class="[^"]*w-full/);
+  assert.ok(toolbar.indexOf('type="search"') < toolbar.indexOf("Sort by"));
 });
 
 test("status board preserves outcome, notes and permissions and distinguishes unloaded from empty columns", () => {

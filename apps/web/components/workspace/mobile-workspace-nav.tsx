@@ -1,9 +1,20 @@
 "use client";
 
-import { CalendarDays, ChevronRight, MoreHorizontal, Plus, X } from "lucide-react";
+import { CalendarDays, ChevronRight, MoreHorizontal, PhoneCall, Plus, UserSquare2, X } from "lucide-react";
+import { usePathname, useRouter } from "next/navigation";
 import { useEffect } from "react";
 import { InstallAppButton } from "@/components/pwa-provider";
 import { useWorkspaceApp } from "./app-state";
+
+/** Roles that can open Follow-ups; matches the desktop sidebar entry. */
+export const followupRoles = ["Owner", "Admin", "Manager", "Receptionist", "Scheduler", "Provider"];
+
+function useCanFollowup() {
+  const { sessionUser } = useWorkspaceApp();
+  return (sessionUser?.effectiveRoles?.length ? sessionUser.effectiveRoles : sessionUser ? [sessionUser.role] : []).some(role => followupRoles.includes(role));
+}
+
+const gridColumns: Record<number, string> = { 2: "grid-cols-2", 3: "grid-cols-3", 4: "grid-cols-4", 5: "grid-cols-5" };
 
 type MobileWorkspaceBottomNavProps = {
   active: "schedule" | "book" | "more";
@@ -13,6 +24,7 @@ type MobileWorkspaceBottomNavProps = {
   onSchedule: () => void;
 };
 
+/** Phone bottom bar: Schedule · Book · Follow-ups · Clients · More (the rest). */
 export function MobileWorkspaceBottomNav({
   active,
   canBook,
@@ -20,6 +32,11 @@ export function MobileWorkspaceBottomNav({
   onMore,
   onSchedule,
 }: MobileWorkspaceBottomNavProps) {
+  const pathname = usePathname() ?? "";
+  const router = useRouter();
+  const canFollowup = useCanFollowup();
+  const onFollowups = pathname.startsWith("/followups");
+  const onClients = pathname.startsWith("/clients");
   const items: Array<{
     active?: boolean;
     icon: typeof CalendarDays;
@@ -36,7 +53,11 @@ export function MobileWorkspaceBottomNav({
     ...(canBook
       ? [{ active: active === "book", icon: Plus, label: "Book", onClick: onBook, primary: true }]
       : []),
-    { active: active === "more", icon: MoreHorizontal, label: "More", onClick: onMore },
+    ...(canFollowup
+      ? [{ active: onFollowups, icon: PhoneCall, label: "Follow-ups", onClick: () => router.push("/followups") }]
+      : []),
+    { active: onClients, icon: UserSquare2, label: "Clients", onClick: () => router.push("/clients") },
+    { active: active === "more" && !onFollowups && !onClients, icon: MoreHorizontal, label: "More", onClick: onMore },
   ];
 
   return (
@@ -44,13 +65,13 @@ export function MobileWorkspaceBottomNav({
       aria-label="Mobile workspace navigation"
       className="fixed inset-x-0 bottom-0 z-20 border-t border-[var(--border)] bg-[var(--surface)]/96 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 backdrop-blur lg:hidden"
     >
-      <div className={`grid gap-2 ${canBook ? "grid-cols-3" : "grid-cols-2"}`}>
+      <div className={`grid gap-1 ${gridColumns[items.length] ?? "grid-cols-5"}`}>
         {items.map((item) => {
           const Icon = item.icon;
           return (
             <button
               aria-current={item.active ? "page" : undefined}
-              className={`flex min-h-11 flex-col items-center justify-center rounded-md px-2 py-2 text-xs font-medium ${
+              className={`flex min-h-11 min-w-0 flex-col items-center justify-center rounded-md px-1 py-2 text-xs font-medium ${
                 item.primary
                   ? "bg-[var(--color-primary)] text-white hover:bg-[var(--color-primary-hover)]"
                   : item.active
@@ -61,8 +82,8 @@ export function MobileWorkspaceBottomNav({
               onClick={item.onClick}
               type="button"
             >
-              <Icon size={18} />
-              <span className="mt-1">{item.label}</span>
+              <Icon aria-hidden="true" size={18} />
+              <span className="mt-1 max-w-full truncate">{item.label}</span>
             </button>
           );
         })}
@@ -96,8 +117,6 @@ export function MobileWorkspaceMoreSheet({
   onLogout: () => void;
   onNavigate: (href: string) => void;
 }) {
-  const { sessionUser } = useWorkspaceApp();
-  const canFollowup = (sessionUser?.effectiveRoles ?? (sessionUser ? [sessionUser.role] : [])).some(role => ["Owner", "Admin", "Manager", "Receptionist", "Scheduler", "Provider"].includes(role));
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
@@ -130,8 +149,6 @@ export function MobileWorkspaceMoreSheet({
           </button>
         </div>
         <div className="space-y-2">
-          <MobileMoreSheetAction label="Clients" onClick={() => onNavigate("/clients")} />
-          {canFollowup ? <MobileMoreSheetAction label="Follow-ups" onClick={() => onNavigate("/followups")} /> : null}
           {hasMySchedule ? (
             <MobileMoreSheetAction label="My schedule" onClick={() => onNavigate("/my-schedule")} />
           ) : null}
