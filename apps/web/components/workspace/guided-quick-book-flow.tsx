@@ -1,6 +1,6 @@
 "use client";
 
-import { durationLabel } from "@/lib/duration-choices";
+import { DurationStepper } from "./duration-stepper";
 import { CalendarDays, ChevronLeft, Search, UserPlus, Users } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
@@ -1065,17 +1065,12 @@ export function GuidedQuickBookFlow({
             selectedServiceId={draft.serviceId}
             services={bootstrap.services.filter((service) => provider ? provider.serviceOptions.some((option) => option.serviceId === service.id) : true)}
           />
-          <Field label="Duration (minutes)" required>
-            <div className="flex flex-wrap items-center gap-2">
-              <input className={inputClass + " w-28 tabular-nums"} inputMode="numeric" min={15} max={1440} step={15} type="number"
-                disabled={(!isCustomProcedure && !draft.serviceId) || isCreatingHold || Boolean(draft.pendingHold)}
-                value={effectiveDuration ?? ""}
-                onChange={(event) => void updateScheduleSelection({ durationMinutes: event.target.value === "" ? undefined : Number(event.target.value) })} />
-              {[15, 30, 45, 60, 90, 120].map((minutes) => <button key={minutes} type="button" aria-pressed={effectiveDuration === minutes}
-                disabled={(!isCustomProcedure && !draft.serviceId) || isCreatingHold || Boolean(draft.pendingHold)}
-                className={`min-h-10 rounded-full border px-3 text-sm font-medium disabled:opacity-50 ${effectiveDuration === minutes ? "border-[var(--selected-border)] bg-[var(--accent-soft)] text-[var(--selected-text)]" : "border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--color-hover)]"}`}
-                onClick={() => void updateScheduleSelection({ durationMinutes: minutes })}>{durationLabel(minutes)}</button>)}
-            </div>
+          <Field label="Duration" required>
+            <DurationStepper
+              disabled={(!isCustomProcedure && !draft.serviceId) || isCreatingHold || Boolean(draft.pendingHold)}
+              onChange={(minutes) => void updateScheduleSelection({ durationMinutes: minutes })}
+              value={effectiveDuration}
+            />
             {!durationValid ? <p role="alert" className="text-sm text-[var(--danger)]">Use 15–1440 minutes in steps of 15.</p> : null}
             {!isCustomProcedure && draft.durationMinutes !== undefined ? (
               <button className="mt-1 min-h-10 text-sm text-[var(--accent)]" disabled={isCreatingHold || Boolean(draft.pendingHold)} type="button" onClick={() => void updateScheduleSelection({ durationMinutes: undefined })}>Use service duration</button>

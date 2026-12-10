@@ -1,7 +1,7 @@
 "use client";
 
-import { durationChoices, durationLabel } from "@/lib/duration-choices";
-import { CalendarClock, Search } from "lucide-react";
+import { DurationStepper } from "./duration-stepper";
+import { Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { DualCalendarDatePicker } from "@/components/calendar-ui";
@@ -180,10 +180,9 @@ export function AppointmentBookingModal({
   const [customProcedureName, setCustomProcedureName] = useState(initialAppointment?.customProcedureName ?? "");
   const isCustomProcedure = procedureMode === "custom";
   const [dateKey, setDateKey] = useState(initialDate ?? selectedDate);
-  const [bookingPath, setBookingPath] = useState<BookingPath>(
-    mode === "reschedule" ? "availability" : "direct",
-  );
-  const [directStartTime, setDirectStartTime] = useState(
+  // Every create/edit/reschedule picks from live available times (same scheduling rules as booking).
+  const [bookingPath, setBookingPath] = useState<BookingPath>("availability");
+  const [directStartTime] = useState(
     timeInputFromIso(initialSlotIso ?? initialAppointment?.startsAtIso),
   );
   const [directDurationMinutes, setDirectDurationMinutes] = useState(
@@ -843,18 +842,11 @@ export function AppointmentBookingModal({
               value={dateKey}
             />
 
-            {isReschedule ? (
-              <Field label="Duration (minutes)">
-                <select className={inputClassName} disabled={isSaving} required value={directDurationMinutes || ""}
-                  onChange={(event) => { setIsDirty(true); setDirectDurationMinutes(Number(event.target.value)); setSelectedSlotIso(""); }}>
-                  <option value="" disabled>Choose duration</option>
-                  {durationChoices(directDurationMinutes).map((minutes) => <option key={minutes} value={minutes}>{durationLabel(minutes)}</option>)}
-                </select>
-              </Field>
-            ) : null}
+            <Field label="Duration">
+              <DurationStepper disabled={isSaving} value={directDurationMinutes} onChange={(minutes) => { setIsDirty(true); setDirectDurationMinutes(minutes); setSelectedSlotIso(""); }} />
+            </Field>
 
-            {isReschedule ? (
-              <Field label="Available time">
+            <Field label="Available time">
                 <div className="rounded-xl border border-[var(--border)] bg-white p-3">
                   {!providerId || !procedureValid ? (
                     <p className="py-4 text-sm text-[var(--text-muted)]">Choose a Provider and service to see live times.</p>
@@ -890,27 +882,6 @@ export function AppointmentBookingModal({
                   {slotError ? <p className="mt-3 rounded-lg bg-rose-50 p-3 text-sm text-[var(--danger)]" role="alert">{slotError}</p> : null}
                 </div>
               </Field>
-            ) : (
-              <div className="grid grid-cols-2 gap-3">
-                <Field label="Start time">
-                  <div className="relative">
-                    <CalendarClock aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" size={16} />
-                    <input className={`${inputClassName} pl-9`} disabled={isSaving} onChange={(event) => setDirectStartTime(event.target.value)} required type="time" value={directStartTime} />
-                  </div>
-                </Field>
-                <Field label="Duration">
-                  <input
-                    aria-describedby="appointment-duration-help"
-                    className={inputClassName}
-                    disabled
-                    value={`${directDurationMinutes} minutes`}
-                  />
-                  <p id="appointment-duration-help" className="mt-1 text-xs text-[var(--text-muted)]">
-                    Duration follows the selected service.
-                  </p>
-                </Field>
-              </div>
-            )}
           </ChangeSection>
 
           {isReschedule ? (
@@ -986,11 +957,8 @@ export function AppointmentBookingModal({
   return (
     <Drawer
       onClose={onClose}
-      context="Enter a known time immediately, or search availability only when the caller needs options."
-      stepLabel={
-        stepLabel ??
-        (bookingPath === "direct" ? "Direct time" : "Find available time")
-      }
+      context="Choose a free time for the doctor."
+      stepLabel={stepLabel}
       title={mode === "reschedule" ? "Reschedule appointment" : initialAppointment ? "Edit appointment" : "Book appointment"}
     >
       <form
@@ -1007,48 +975,6 @@ export function AppointmentBookingModal({
             {references.error}
           </div>
         ) : null}
-
-        <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Booking method">
-          <button
-            aria-checked={bookingPath === "direct"}
-            className={`rounded-lg border px-3 py-3 text-left transition ${
-              bookingPath === "direct"
-                ? "border-[var(--selected-border)] bg-[var(--accent-soft)] text-[var(--selected-text)]"
-                : "border-[var(--border)] bg-white text-[var(--foreground)] hover:border-[var(--accent)]"
-            }`}
-            onClick={() => {
-              setIsDirty(true);
-              setBookingPath("direct");
-              setSlotError(null);
-            }}
-            role="radio"
-            type="button"
-          >
-            <span className="block text-sm font-semibold">Enter a specific time</span>
-            <span className="mt-1 block text-xs font-normal text-[var(--text-muted)]">
-              Fast default
-            </span>
-          </button>
-          <button
-            aria-checked={bookingPath === "availability"}
-            className={`rounded-lg border px-3 py-3 text-left transition ${
-              bookingPath === "availability"
-                ? "border-[var(--selected-border)] bg-[var(--accent-soft)] text-[var(--selected-text)]"
-                : "border-[var(--border)] bg-white text-[var(--foreground)] hover:border-[var(--accent)]"
-            }`}
-            onClick={() => {
-              setIsDirty(true);
-              setBookingPath("availability");
-            }}
-            role="radio"
-            type="button"
-          >
-            <span className="block text-sm font-semibold">Find available time</span>
-            <span className="mt-1 block text-xs font-normal text-[var(--text-muted)]">
-              Show live options
-            </span>
-          </button>
-        </div>
 
         <BookingSection
           description="Choose an existing client or capture only the minimum details needed for this visit."
@@ -1385,83 +1311,8 @@ export function AppointmentBookingModal({
               ? "Enter the requested time immediately. The server performs the authoritative conflict check when you book."
               : "Load a small set of live options only when the caller needs help choosing a time."
           }
-          title={bookingPath === "direct" ? "Provider, date, and time" : "Available times"}
+          title="Available times"
         >
-          {bookingPath === "direct" ? (
-            <div className="space-y-4">
-              <Field label="Provider">
-                <select
-                  className={inputClassName}
-                  disabled={Boolean(fixedProviderId)}
-                  onChange={(event) => setProviderId(event.target.value)}
-                  required
-                  value={providerId}
-                >
-                  <option value="">Select provider</option>
-                  {availableProviders.map((provider) => (
-                    <option key={provider.id} value={provider.id}>
-                      {provider.name}
-                    </option>
-                  ))}
-                </select>
-                {!references.error && availableProviders.length === 0 ? (
-                  <div
-                    aria-live="polite"
-                    className="mt-2 text-sm text-[var(--danger)]"
-                    role="status"
-                  >
-                    No available provider can be selected for this appointment.
-                  </div>
-                ) : null}
-              </Field>
-
-              <DualCalendarDatePicker
-                min={dateKeyInTimeZone(NEPAL_TIME_ZONE)}
-                mode={calendarMode}
-                onChange={setDateKey}
-                onModeChange={setCalendarMode}
-                value={dateKey}
-              />
-
-              <div className="grid grid-cols-2 gap-3">
-                <Field label="Start time">
-                  <div className="relative">
-                    <CalendarClock
-                      aria-hidden="true"
-                      className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]"
-                      size={16}
-                    />
-                    <input
-                      className={`${inputClassName} pl-9`}
-                      onChange={(event) => setDirectStartTime(event.target.value)}
-                      required
-                      type="time"
-                      value={directStartTime}
-                    />
-                  </div>
-                </Field>
-                <Field label="Duration">
-                  <select
-                    className={inputClassName}
-                    onChange={(event) => setDirectDurationMinutes(Number(event.target.value))}
-                    value={directDurationMinutes}
-                  >
-                    {[...new Set([15, 30, 45, 60, 75, 90, 120, directDurationMinutes])]
-                      .sort((left, right) => left - right)
-                      .map((minutes) => (
-                      <option key={minutes} value={minutes}>
-                        {minutes} minutes
-                      </option>
-                    ))}
-                  </select>
-                </Field>
-              </div>
-
-              <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-3 text-xs leading-5 text-emerald-800">
-                You can book without waiting for a slot grid. If the time conflicts, your entered values stay here and nearby options will load.
-              </div>
-            </div>
-          ) : (
           <div className="grid gap-4">
             <div className="space-y-4">
               <Field label="Doctor">
@@ -1583,7 +1434,6 @@ export function AppointmentBookingModal({
               </div>
             </Field>
           </div>
-          )}
         </BookingSection>
 
         <BookingSection

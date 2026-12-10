@@ -19,6 +19,10 @@ Date: 2026-12-10. Follows [57](57-current-ui-audit.md)–[59](59-ux-interaction-
 | R11 | Add a global search bar for quick search | Top bar |
 | R12 | Plan the booking flow against how the server works today, and how follow-up links to booking and back | Section 3 |
 | R13 | Split work into planning, design, flow study/refine/connect, implementation, run in parallel sessions | Section 4 |
+| R15 | Booking works in both orders (time first, client first) | §3b |
+| R16 | Before booking, show the client's upcoming booking or follow-up; too far ahead → add a follow-up instead | §3b |
+| R17 | Follow-ups later today and tomorrow | §3b |
+| R18 | When a follow-up leads to a booking, the next follow-up comes from that visit, not the log form | §3b |
 | R14 | **Past bookings:** allow logging an appointment whose time has passed. Warn "This time has passed. Log this as a past booking?", then record what happened (completed, cancelled, no-show). In the time list, show past times in a different colour but still selectable | Section 3a; *(server, required)* |
 
 ## 2. Added items (likely missed)
@@ -90,6 +94,69 @@ So this needs a small server addition. The normal booking path stays exactly as 
 4. **Save:** the appointment shows on the schedule with its status and a "Logged later" tag in its details.
 5. **Day grid:** empty past slots can open the same flow from the schedule.
 
+## 3b. Booking orders, upcoming-booking check, same-day follow-ups, follow-up after booking (R15–R18)
+
+Owner review of the design boards, 2026-12-10. None of this needs a server change.
+
+**R15 Both booking orders use one form.** The design (doc 61, Form 1) only showed the client-first case.
+
+- **Time first**
+  - **Starts from:** a free slot on the schedule, or a phone time button.
+  - **On open:**
+    - the time is already held;
+    - the time section is folded to one line, "Thu 14:00–14:45 · Dr. Sharma · held 4:32 · Change";
+    - the cursor starts in client search.
+  - **If the hold ends** before a client is chosen: the line turns amber with "Hold again". The client already typed stays.
+- **Client first**
+  - **Starts from:** a client page, a follow-up, Save and book, or Book now after Complete.
+  - **On open:**
+    - the client card is filled and locked;
+    - the doctor is the client's last doctor;
+    - the cursor starts on the procedure;
+    - times load once the procedure is chosen.
+- **Both orders:** client card on top, the fields below, one footer, and the same confirm step.
+
+**R16 "Already has something coming up" check.** This runs as soon as the client is known, using the client follow-up list call that already returns `upcomingVisitAtIso` and `upcomingFollowup`. It is shown above the footer, never as a pop-up.
+
+| What the client has | What staff see | Buttons |
+|---|---|---|
+| A booking on the same day | Amber: "Already booked today 10:00 · Dr. Sharma · Filling" | **Move that one here** (opens its reschedule), Book anyway |
+| A booking on another day | Blue info: "Next visit Fri 12 Dec 10:00 · Dr. Sharma" | Book anyway (default), View |
+| An open follow-up | Blue info: "Follow-up planned 15 Dec. Booking will close it." | None needed; see R18 |
+| Nothing | Nothing shown | — |
+
+**Dates too far ahead.**
+
+- The clinic books only up to a set number of days ahead (UI setting, proposed **60 days**; the server allows a year).
+- **Past that limit:** the date picker shows "Bookings open 60 days ahead. **Add a follow-up for 15 Mar instead**".
+- **That button** saves a follow-up on that date with the reason "Book appointment". It uses the existing schedule action, so staff call to book nearer the time.
+
+**R17 Same-day and next-day follow-ups.** The server already accepts today as a whole day and a later time today.
+
+- **Presets in the log and Complete steps:** **In 2 hours**, **This evening (17:00)**, **Tomorrow**, 3 days, 1 week, 2 weeks, 1 month, 6 months, Pick date/time.
+  - Presets that have already passed (for example 17:00 after 17:00) are hidden.
+- **Defaults:**
+  - No answer: In 2 hours before 15:00, otherwise Tomorrow.
+  - Answered: 1 week.
+- **Follow-up list:**
+  - **Today** shows timed items first, in time order.
+  - A timed item is "late" once its time passes; a whole-day item is late only after the day ends.
+  - The phone bottom bar badge counts what is due now.
+
+**R18 Booking sets the next follow-up, not the log form.**
+
+- **Save and book:** the next-date field changes to "Next follow-up: after the visit", with a small safety net of **Tomorrow** in case the booking is not finished.
+- **After the booking is confirmed** (from any entry point, not only follow-ups):
+  - the client's open follow-up is closed as Done with the outcome "Booked for Fri 12 Dec 10:00";
+  - this uses the existing follow-up update, so the safety-net date disappears;
+  - no follow-up date is set at booking time.
+- **At Complete:** the visit's Complete step (Form 3) asks for the next follow-up, counted from the visit date, not from the call.
+- **If the booking is cancelled or is a no-show:** the "What next?" step (Form 3) creates the follow-up again (Rebook now / Call later / No follow-up).
+- **If the booking is abandoned:** the safety-net follow-up stays for tomorrow, so the client is never lost.
+- **Optional server item A7:** the confirm call itself closes the follow-up, so it also works when the web call fails. Until then the web closes it right after confirming, and retries once on failure.
+
+**Decided by the owner (2026-12-10):** booking limit 60 days; "This evening" is 17:00; no-answer default is In 2 hours before 15:00, otherwise Tomorrow.
+
 ## 4. Phases and parallel sessions
 
 | Wave | Session | Kind | Owns (files) | Depends on |
@@ -100,7 +167,7 @@ So this needs a small server addition. The normal booking path stays exactly as 
 | 1 | **S3 Search + follow-up Book** | Implement R9 (row button), R10, R11, A3 | `data-table.tsx`, `workspace-shell.tsx`, `mobile-workspace-nav.tsx`, `followup-work-queue.tsx` | A1 |
 | 1 | **S4 Booking behaviour** (here) | Implement R2, R3 | `guided-quick-book-flow.tsx`, `appointment-booking-modal.tsx`, `lib/duration-choices.ts` | A1 |
 | 1 | **S6 Past booking server** | Implement R14 server part with tests (past times flagged, log-past action, audit, idempotency) | `apps/api` booking modules and their specs only | A1 |
-| 2 | **S5 Forms build** | Implement R4, R5, A4 and the R14 screens from S1's approved design | booking/edit drawers, appointment details (moved to its own file), `staff-followup-actions.tsx` | S1 approved, S4 and S6 merged |
+| 2 | **S5 Forms build** | Implement R4, R5, A4, R14 screens and R15–R18 from S1's approved design | booking/edit drawers, appointment details (moved to its own file), `staff-followup-actions.tsx` | S1 approved, S4 and S6 merged |
 | 3 | Check | Run all tests, build and a browser walk of every flow; update progress | — | all |
 
 Rules for parallel work:
