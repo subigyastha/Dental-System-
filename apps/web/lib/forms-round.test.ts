@@ -105,7 +105,7 @@ test("next follow-up step is required and No follow-up keeps its reason", () => 
   assert.equal(nextFollowupProblem({ kind: "book" }), null);
   assert.equal(completeNote({ kind: "none", reason: "Treatment finished" }), "No follow-up: Treatment finished");
   assert.equal(completeNote({ kind: "book" }), undefined);
-  assert.match(whatNextProblem({ kind: "call", date: "" })!, /when/);
+  assert.match(whatNextProblem({ kind: "call", date: "", reason: "" })!, /when/);
 });
 
 test("Complete follow-ups use only the existing schedule and update actions", async () => {

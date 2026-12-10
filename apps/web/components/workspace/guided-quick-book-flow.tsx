@@ -58,6 +58,9 @@ import {
   type GuidedBookingStep,
 } from "@/lib/guided-booking";
 import type { ProviderSlotResponse } from "@/lib/domain";
+import { bookingDateLimits } from "@/lib/booking-window";
+import { bookingTimeList, pastConfirmMessage } from "@/lib/past-booking";
+import { PastBookingPanel } from "@/components/workspace/past-booking-panel";
 
 const inputClass =
   "h-11 w-full rounded-lg border border-[var(--border)] bg-white px-3 text-sm outline-none focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent-soft)]";
@@ -104,6 +107,10 @@ export function GuidedQuickBookFlow({
   const [slotError, setSlotError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  // Past booking (doc 61 Form 5): a passed time is never held; it is logged after a confirm step.
+  const [pastSlot, setPastSlot] = useState<RankedBookingSlot | null>(null);
+  const [pastConfirmed, setPastConfirmed] = useState(false);
+  const todayKey = dateKeyInTimeZone(NEPAL_TIME_ZONE);
   const draftRef = useRef(draft);
   const intakeMatchRequestRef = useRef<{
     controller: AbortController;
@@ -254,8 +261,10 @@ export function GuidedQuickBookFlow({
     const timer = window.setTimeout(() => {
       setIsLoadingSlots(true);
       setSlotError(null);
+      // Today and earlier days need the ranked list: only it carries passed free times.
+      const needsPastTimes = draft.date <= dateKeyInTimeZone(NEPAL_TIME_ZONE);
       const request =
-        draft.path === "slot-first" || isCustomProcedure
+        draft.path === "slot-first" || isCustomProcedure || needsPastTimes
           ? loadRankedAvailability(
               {
                 providerId: draft.providerId,
@@ -284,6 +293,16 @@ export function GuidedQuickBookFlow({
             const matchingSelectedSlot = findSelectedBookingSlot(
               [...response.recommended, ...response.later], currentSelection,
             );
+            const matchingPastSlot = currentSelection && !matchingSelectedSlot && !draftRef.current.hold && !draftRef.current.pendingHold
+              ? findSelectedBookingSlot(response.pastSlots ?? [], currentSelection)
+              : undefined;
+            if (matchingPastSlot) {
+              // An empty past slot from the schedule opens the past-booking confirm.
+              setPastSlot({ ...matchingPastSlot, past: true });
+              setPastConfirmed(false);
+              setQuickBookDraft((current) => ({ ...current, availabilityVersion: response.availabilityVersion, selectedSlot: null, selectedSlotIso: "" }));
+              return;
+            }
             setQuickBookDraft((current) => ({
               ...current,
               availabilityVersion: response.availabilityVersion,
@@ -1006,6 +1025,41 @@ export function GuidedQuickBookFlow({
     );
   }
 
+  if (step === "details" && pastSlot && pastConfirmed) {
+    const panelClient = draft.selectedClient
+      ? { id: draft.selectedClient.id, name: draft.selectedClient.name, phone: primaryPhone(draft.selectedClient) }
+      : null;
+    return (
+      <Drawer {...commonDrawer} key="past" context="Log a visit whose time has passed." stepLabel="Past booking">
+        <PastBookingPanel
+          customProcedureName={isCustomProcedure ? draft.customProcedureName?.trim() : undefined}
+          durationMinutes={effectiveDuration}
+          initialClient={panelClient}
+          locationId={selectedLocationId!}
+          notes={draft.notes}
+          onBack={() => { setPastConfirmed(false); setPastSlot(null); }}
+          onDone={() => { quickBook.setDirty(false); quickBook.closeQuickBook(); }}
+          onLogged={(result) => {
+            app.applyConfirmedBooking({ appointmentId: result.appointment.id, providerId: draft.providerId, dateKey: result.appointment.startsAtIso ? dateKeyInTimeZone(NEPAL_TIME_ZONE, new Date(result.appointment.startsAtIso)) : draft.date, clientId: result.client.id });
+          }}
+          onRebook={(clientId) => {
+            // Rebook / Book now: continue as a normal client-first booking for the same client.
+            void (draft.selectedClient?.id === clientId ? Promise.resolve(draft.selectedClient) : loadBookingClientIdentity(clientId)).then((client) => {
+              setPastConfirmed(false);
+              setPastSlot(null);
+              updateDraft({ path: "client-first", selectedClient: client, newClient: null, phone: primaryPhone(client), selectedSlot: null, selectedSlotIso: "", date: todayKey, hold: null, pendingHold: null, confirmationAttempt: null, confirmationResult: null });
+            }).catch(() => setFormError("The client could not be loaded. Close and book again."));
+          }}
+          procedureName={procedureName}
+          providerId={draft.providerId}
+          providerName={provider?.name}
+          serviceId={isCustomProcedure ? undefined : draft.serviceId}
+          startsAtIso={pastSlot.startsAtIso}
+        />
+      </Drawer>
+    );
+  }
+
   if (step === "details") {
     return (
       <Drawer
@@ -1081,7 +1135,7 @@ export function GuidedQuickBookFlow({
           </Field>
           <DualCalendarDatePicker
             disabled={isCreatingHold || Boolean(draft.pendingHold)}
-            min={dateKeyInTimeZone(NEPAL_TIME_ZONE)}
+            min={bookingDateLimits(todayKey).min}
             mode={app.calendarMode}
             onChange={(date) =>
               void updateScheduleSelection({ date })
@@ -1121,14 +1175,24 @@ export function GuidedQuickBookFlow({
               <p className="rounded-lg bg-[var(--surface-muted)] p-3 text-sm text-[var(--text-muted)]">
                 Choose a procedure to see live availability.
               </p>
-            ) : rankedAvailability && (rankedAvailability.recommended.length + rankedAvailability.later.length > 0) ? (
+            ) : rankedAvailability && bookingTimeList(rankedAvailability).length > 0 ? (
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                  {[...rankedAvailability.recommended, ...rankedAvailability.later].map((slot) => (
+                  {bookingTimeList(rankedAvailability).map((slot) => (
                     <RankedSlotButton
-                      disabled={isCreatingHold || Boolean(draft.pendingHold)}
+                      disabled={isCreatingHold || Boolean(draft.pendingHold) || (slot.past === true && draft.hold?.status === "active")}
                       key={slot.slotId}
-                      onClick={() => updateDraft({ selectedSlot: slot, selectedSlotIso: slot.startsAtIso })}
-                      selected={isSameBookingTime(draft.selectedSlotIso, slot.startsAtIso)}
+                      onClick={() => {
+                        if (slot.past) {
+                          setPastSlot(slot);
+                          setPastConfirmed(false);
+                          setFormError(null);
+                          if (!draft.hold) updateDraft({ selectedSlot: null, selectedSlotIso: "" });
+                          return;
+                        }
+                        setPastSlot(null);
+                        updateDraft({ selectedSlot: slot, selectedSlotIso: slot.startsAtIso });
+                      }}
+                      selected={slot.past ? Boolean(pastSlot && isSameBookingTime(pastSlot.startsAtIso, slot.startsAtIso)) : isSameBookingTime(draft.selectedSlotIso, slot.startsAtIso)}
                       slot={slot}
                     />
                   ))}
@@ -1161,6 +1225,15 @@ export function GuidedQuickBookFlow({
             />
           </Field>
           <InlineError message={formError} />
+          {pastSlot ? (
+            <div className="booking-footer sticky -bottom-5 -mx-5 space-y-3 border-t border-amber-300 bg-amber-50 px-5 py-4" role="group" aria-label="Past time">
+              <p className="text-sm font-medium text-amber-950">{pastConfirmMessage(pastSlot.startsAtIso)}</p>
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button onClick={() => setPastSlot(null)} variant="ghost">Pick another time</Button>
+                <Button disabled={!procedureValid || !durationValid} onClick={() => setPastConfirmed(true)}>Log past booking</Button>
+              </div>
+            </div>
+          ) : (
           <Footer>
             <Button disabled={isSaving || isCreatingHold} onClick={quickBook.back} variant="ghost">Back</Button>
             {draft.path === "client-first" ? (
@@ -1190,6 +1263,7 @@ export function GuidedQuickBookFlow({
               )
             )}
           </Footer>
+          )}
         </div>
       </Drawer>
     );
@@ -1606,19 +1680,22 @@ function RankedSlotButton({
   return (
     <button
       aria-pressed={selected}
-      className={`${choiceClass} min-h-16 text-center disabled:cursor-wait disabled:opacity-60 ${selected ? selectedChoiceClass : ""}`}
+      className={slot.past
+        // Past times: muted amber fill, dashed amber border, colour only (owner); screen readers hear "past".
+        ? `min-h-16 rounded-lg border border-dashed px-3 py-2 text-center disabled:cursor-not-allowed disabled:opacity-60 ${selected ? "border-amber-600 bg-amber-100 ring-2 ring-amber-400" : "border-amber-400 bg-amber-50 text-amber-950 hover:bg-amber-100"}`
+        : `${choiceClass} min-h-16 text-center disabled:cursor-wait disabled:opacity-60 ${selected ? selectedChoiceClass : ""}`}
       disabled={disabled}
       onClick={onClick}
       type="button"
     >
-      <span className="block font-semibold tabular-nums">{slot.timeLabel}</span>
-      <span className="mt-1 block text-xs text-[var(--text-muted)]">
+      <span className="block font-semibold tabular-nums">{slot.timeLabel}{slot.past ? <span className="sr-only">, past</span> : null}</span>
+      {slot.past ? null : <span className="mt-1 block text-xs text-[var(--text-muted)]">
         {slot.rankReason === "earliest"
           ? "Earliest"
           : slot.recommended
             ? "Recommended"
             : "Later"}
-      </span>
+      </span>}
     </button>
   );
 }
