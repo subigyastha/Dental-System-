@@ -7,6 +7,7 @@ import {
 import { Prisma, type UserRole } from "@prisma/client";
 
 import { mapStaffToClient } from "../../lib/map-staff";
+import { visibleStaffEmail } from "../../lib/staff-contact";
 import {
   AuthService,
   type AuthSession,
@@ -210,7 +211,7 @@ export class StaffDirectoryService {
       items: rows.map((row) => ({
         id: row.id,
         name: row.name,
-        email: row.email,
+        email: visibleStaffEmail(row.email),
         phone: row.phone,
         primaryRole: row.role,
         staffLabel: row.staffLabel ?? row.role,

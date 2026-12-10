@@ -8,6 +8,7 @@ import {
 } from "@nestjs/common";
 
 import { mapStaffToClient } from "../../lib/map-staff";
+import { isPlaceholderStaffEmail, resolveStaffEmail } from "../../lib/staff-contact";
 import { AuthService, type AuthSession } from "../auth/auth.service";
 import { assertClinicAdmin } from "../auth/authz";
 import { PrismaService } from "../prisma/prisma.service";
@@ -90,7 +91,10 @@ export class StaffService {
     this.assertSameOrganization(session, dto.organizationId);
     this.assertCanManageOwnerRole(session, dto.role);
 
-    const email = dto.email.toLowerCase();
+    const email = resolveStaffEmail(dto);
+    if (dto.password && isPlaceholderStaffEmail(email)) {
+      throw new BadRequestException("Add an email before setting a password");
+    }
     const existing = await this.prisma.user.findFirst({
       where: { organizationId: dto.organizationId, email },
       select: { id: true },
@@ -100,7 +104,7 @@ export class StaffService {
       throw new ConflictException("A staff account already exists for this email");
     }
 
-    const passwordHash = await this.auth.hashPassword(dto.password);
+    const passwordHash = dto.password ? await this.auth.hashPassword(dto.password) : null;
     const created = await this.prisma.$transaction(async (tx) => {
       const user = await tx.user.create({
         data: {
@@ -208,7 +212,7 @@ export class StaffService {
     this.assertCanManageOwnerRole(session, existing.role);
     this.assertCanManageOwnerRole(session, dto.role);
 
-    const email = dto.email.toLowerCase();
+    const email = resolveStaffEmail(dto, existing.email);
     const duplicate = await this.prisma.user.findFirst({
       where: {
         organizationId: dto.organizationId,
@@ -338,13 +342,16 @@ export class StaffService {
 
     const staff = await this.prisma.user.findFirst({
       where: { id, organizationId: session.organizationId },
-      select: { id: true, organizationId: true, role: true },
+      select: { id: true, organizationId: true, role: true, email: true },
     });
 
     if (!staff) {
       throw new NotFoundException("Staff account not found");
     }
     this.assertCanManageOwnerRole(session, staff.role);
+    if (isPlaceholderStaffEmail(staff.email)) {
+      throw new BadRequestException("Add an email before setting a password");
+    }
 
     const passwordHash = await this.auth.hashPassword(dto.password);
     await this.prisma.$transaction(async (tx) => {

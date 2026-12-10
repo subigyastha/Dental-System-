@@ -27,8 +27,10 @@ export class StaffBaseDto {
   @IsString()
   name!: string;
 
+  /** Phone or email is required (checked in the service); blank email means phone-only. */
+  @IsOptional()
   @IsEmail()
-  email!: string;
+  email?: string;
 
   @IsOptional()
   @IsString()
