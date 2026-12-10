@@ -62,6 +62,7 @@ import { BOOKING_LIMIT_DAYS, bookingDateLimits, isBeyondBookingLimit } from "@/l
 import { apiFetchJson } from "@/lib/api-client";
 import { clinicDateTime } from "@/lib/followup-work";
 import { shortDateLabel } from "@/lib/followup-presets";
+import { bookedOutcome, closeOpenFollowup } from "@/lib/followup-close";
 import { staffFollowupDate } from "@/lib/staff-followup";
 import { chooseUpcomingNotice, type ClientUpcoming, type UpcomingNotice } from "@/lib/upcoming-booking";
 import { bookingTimeList, pastConfirmMessage } from "@/lib/past-booking";
@@ -124,6 +125,8 @@ export function GuidedQuickBookFlow({
   // 60-day limit: "Add a follow-up for that date instead".
   const [limitFollowup, setLimitFollowup] = useState<{ state: "idle" | "saving" | "saved"; error: string | null }>({ state: "idle", error: null });
   const limitRequestId = useRef("");
+  // R18: after a confirmed booking the client's open follow-up closes as "Booked for …".
+  const [followupClose, setFollowupClose] = useState<"idle" | "closing" | "closed" | "none" | "failed">("idle");
   const draftRef = useRef(draft);
   const intakeMatchRequestRef = useRef<{
     controller: AbortController;
@@ -749,6 +752,14 @@ export function GuidedQuickBookFlow({
       preserveHoldRef.current = false;
       quickBook.setBusy(false);
       quickBook.setStep("success");
+      if (!result.client.created) {
+        setFollowupClose("closing");
+        void closeOpenFollowup({
+          clientId: result.client.id,
+          outcome: bookedOutcome(result.appointment.startsAtIso),
+          taskId: quickBook.prefill.refs?.followupTaskId,
+        }).then((closeResult) => setFollowupClose(closeResult.closed ? "closed" : closeResult.error ? "failed" : "none"));
+      }
     } catch (error) {
       const reason =
         error instanceof ApiRequestError ? error.reason : undefined;
@@ -1457,6 +1468,11 @@ export function GuidedQuickBookFlow({
             <dt className="text-[var(--text-muted)]">Status</dt>
             <dd className="font-medium">{result.appointment.status}</dd>
           </dl>
+          {followupClose === "closed" ? (
+            <p className="rounded-lg bg-[var(--surface-muted)] p-3 text-sm" role="status">Open follow-up closed: {bookedOutcome(result.appointment.startsAtIso)}.</p>
+          ) : followupClose === "failed" ? (
+            <p className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950" role="alert">The open follow-up was not closed. Mark it done on the follow-up list.</p>
+          ) : null}
           {result.replayed ? (
             <p className="text-sm text-[var(--text-muted)]">
               This confirmed result was safely restored from an earlier

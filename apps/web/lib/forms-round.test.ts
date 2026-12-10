@@ -130,3 +130,46 @@ test("Complete follow-ups use only the existing schedule and update actions", as
   assert.deepEqual({ ...bodies[4], requestId: undefined }, { action: "schedule", requestId: undefined, dueAtIso: "2026-12-10T11:15:00.000Z", dateOnly: false, reason: "Call to rebook" });
   assert.equal(calls.length, 5, "No follow-up after Cancel sends nothing");
 });
+
+import { bookedOutcome, closeOpenFollowup } from "./followup-close";
+import { orderTodayFollowups } from "./followup-work";
+
+test("after booking, the open follow-up closes as Booked with the existing PATCH, retrying once", async () => {
+  assert.equal(bookedOutcome("2026-12-12T04:15:00.000Z"), "Booked for Sat 12 Dec 10:00");
+  const calls: string[] = [];
+  let failures = 1;
+  const fetchJson = async <T,>(path: string, init?: RequestInit) => {
+    calls.push((init?.method ?? "GET") + " " + path + (init?.body ? " " + init.body : ""));
+    if (init?.method === "PATCH" && failures-- > 0) throw new Error("network");
+    return (path.startsWith("/followups/clients?") ? { items: [{ customerId: "c1", upcomingFollowup: { id: "t1", canManage: true } }] } : { ok: true }) as T;
+  };
+  const result = await closeOpenFollowup({ clientId: "c1", outcome: "Booked for Sat 12 Dec 10:00", fetchJson });
+  assert.deepEqual({ closed: result.closed, taskId: result.taskId, attempts: result.attempts }, { closed: true, taskId: "t1", attempts: 2 });
+  assert.deepEqual(calls, [
+    "GET /followups/clients?view=all&customerId=c1",
+    'PATCH /followups/t1 {"status":"Done","outcome":"Booked for Sat 12 Dec 10:00"}',
+    'PATCH /followups/t1 {"status":"Done","outcome":"Booked for Sat 12 Dec 10:00"}',
+  ]);
+});
+
+test("closing uses a known task id, skips clients with nothing open, and gives up after one retry", async () => {
+  const seen: string[] = [];
+  const ok = async <T,>(path: string) => { seen.push(path); return { items: [{ customerId: "c1", upcomingFollowup: null }] } as T; };
+  assert.equal((await closeOpenFollowup({ clientId: "c1", outcome: "x", taskId: "t7", fetchJson: ok })).closed, true);
+  assert.deepEqual(seen, ["/followups/t7"]);
+  assert.deepEqual(await closeOpenFollowup({ clientId: "c1", outcome: "x", fetchJson: ok }), { closed: false, taskId: null, attempts: 1 });
+  const down = async <T,>(): Promise<T> => { throw new Error("offline"); };
+  const failed = await closeOpenFollowup({ clientId: "c1", outcome: "x", taskId: "t7", fetchJson: down });
+  assert.equal(failed.closed, false);
+  assert.equal(failed.attempts, 2);
+});
+
+test("Today list puts timed items first, in time order", () => {
+  const items = [
+    { id: "day-a", dueAtIso: "2026-12-09T18:15:00.000Z", dateOnly: true },
+    { id: "17:00", dueAtIso: "2026-12-10T11:15:00.000Z", dateOnly: false },
+    { id: "day-b", dueAtIso: "2026-12-09T18:15:00.000Z", dateOnly: null },
+    { id: "12:15", dueAtIso: "2026-12-10T06:30:00.000Z", dateOnly: false },
+  ];
+  assert.deepEqual(orderTodayFollowups(items).map((item) => item.id), ["12:15", "17:00", "day-a", "day-b"]);
+});

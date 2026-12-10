@@ -4,8 +4,9 @@ import { useRef, useState } from "react";
 import { Button } from "@/components/ui";
 import { apiFetchJson, ApiRequestError } from "@/lib/api-client";
 import { requestErrorMessage } from "@/lib/request-error";
-import { clinicDateTime, contactPreset } from "@/lib/followup-work";
-import { FOLLOWUP_DATE_PRESETS, followupPresetDate, staffFollowupDate } from "@/lib/staff-followup";
+import { clinicDateTime } from "@/lib/followup-work";
+import { staffFollowupDate } from "@/lib/staff-followup";
+import { defaultCallPreset, followupCallPresets, safetyNetDate } from "@/lib/followup-presets";
 import { Drawer, Field, inputClassName, textareaClassName } from "./elements";
 
 const ANSWERED_NOTES = ["Will book an appointment", "Doing well, no pain", "Will call back", "Not interested for now"];
@@ -31,7 +32,7 @@ export function StaffFollowupActions({ context, scheduleContext, canManage = tru
 
 export function StaffFollowupDialog({ action, context, onClose, onSaved, onBook }: { action: "log" | "schedule"; context: StaffFollowupContext; onClose: () => void; onSaved: () => void; onBook?: () => void }) {
   const [date, setDate] = useState(action === "schedule" && context.dueAtIso ? clinicDateTime(new Date(context.dueAtIso)).date : "");
-  const [time, setTime] = useState(context.dueAtIso && context.dateOnly !== true && (context.dateOnly === false || clinicDateTime(new Date(context.dueAtIso)).time !== "00:00") ? clinicDateTime(new Date(context.dueAtIso)).time : "");
+  const [time, setTime] = useState(action === "schedule" && context.dueAtIso && context.dateOnly !== true && (context.dateOnly === false || clinicDateTime(new Date(context.dueAtIso)).time !== "00:00") ? clinicDateTime(new Date(context.dueAtIso)).time : "");
   const [result, setResult] = useState<"" | "reached" | "no_answer">("");
   const [note, setNote] = useState("");
   const [reason, setReason] = useState(context.reason ?? "");
@@ -39,21 +40,24 @@ export function StaffFollowupDialog({ action, context, onClose, onSaved, onBook 
   const [saving, setSaving] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
+  // Save and book (R18): the next follow-up comes from the visit; tomorrow is only a safety net.
+  const [bookMode, setBookMode] = useState(false);
   const [requestId] = useState(() => crypto.randomUUID());
   const busy = useRef(false);
   const bookAfter = useRef(false);
   const dateTouched = useRef(Boolean(context.dueAtIso) && action === "schedule");
   const today = clinicDateTime(new Date()).date;
-  const later = contactPreset("today");
   const save = async () => {
     if (busy.current) return;
     let body: string;
     try {
       if (action === "log" && !result) throw new Error("Choose Answered or No answer.");
-      if (!date) throw new Error("Choose the next follow-up date.");
+      const booking = action === "log" && bookAfter.current;
+      const dueDate = booking ? safetyNetDate() : date;
+      if (!dueDate) throw new Error("Choose the next follow-up date.");
       body = pending ?? JSON.stringify({ action, requestId, appointmentId: context.appointmentId ?? undefined,
         taskId: context.taskId, expectedUpdatedAtIso: context.updatedAtIso,
-        ...(action === "log" ? { result, responseText: note.trim() || undefined, ...staffFollowupDate(date, "") } : { ...staffFollowupDate(date, time), reason: reason.trim() || undefined }) });
+        ...(action === "log" ? { result, responseText: note.trim() || undefined, ...staffFollowupDate(dueDate, booking ? "" : time) } : { ...staffFollowupDate(date, time), reason: reason.trim() || undefined }) });
     } catch (cause) { setError(requestErrorMessage(cause, "Check the details.")); return; }
     busy.current = true; setSaving(true); setError(null); setPending(body);
     try {
@@ -68,11 +72,17 @@ export function StaffFollowupDialog({ action, context, onClose, onSaved, onBook 
     } finally { busy.current = false; setSaving(false); }
   };
   const disabled = saving || Boolean(pending);
+  const presets = followupCallPresets();
   const chooseResult = (value: "reached" | "no_answer") => {
     setResult(value);
-    // Prefill the usual next date; staff can tap another preset or pick a date.
-    if (!dateTouched.current) setDate(followupPresetDate(value === "reached" ? 7 : 1));
+    if (value === "no_answer") setBookMode(false);
+    // Prefill the usual next date (R17); staff can tap another preset or pick a date.
+    if (!dateTouched.current) {
+      const preset = presets.find(item => item.key === defaultCallPreset(value)) ?? presets[0];
+      setDate(preset.date); setTime(preset.time ?? "");
+    }
   };
+  const pickPreset = (value: string) => { dateTouched.current = true; setDate(value.slice(0, 10)); setTime(value.length > 10 ? value.slice(11) : ""); };
   const pickDate = (value: string) => { dateTouched.current = true; setDate(value); setTime(""); };
   const notes = result === "no_answer" ? NO_ANSWER_NOTES : ANSWERED_NOTES;
   return <Drawer title={action === "log" ? "Log follow-up" : "Schedule follow-up"} context={context.name} onClose={onClose} closeDisabled={saving || Boolean(pending)}>
@@ -87,16 +97,24 @@ export function StaffFollowupDialog({ action, context, onClose, onSaved, onBook 
           <PresetChips options={notes.map(text => ({ label: text, value: text }))} selected={note} disabled={disabled} onPick={setNote} />
         </div>
       </> : null}
-      <div className="space-y-2">
+      {action === "log" && onBook && result === "reached" ? <div className="grid grid-cols-2 gap-2" role="group" aria-label="Next follow-up">
+        {([[false, "Pick a date"], [true, "Book now"]] as const).map(([value, label]) => <button key={label} type="button" aria-pressed={bookMode === value} disabled={disabled} onClick={() => setBookMode(value)}
+          className={"min-h-12 rounded-md border text-[15px] font-semibold " + (bookMode === value ? "border-[var(--selected-border)] bg-[var(--accent-soft)] text-[var(--selected-text)]" : "border-[var(--border)] bg-[var(--surface)] text-[var(--foreground)] hover:bg-[var(--color-hover)]")}>{label}</button>)}
+      </div> : null}
+      {action === "log" && bookMode && result === "reached" ? <div className="rounded-lg bg-[var(--surface-muted)] p-3 text-sm">
+        <p className="font-semibold">Next follow-up: after the visit</p>
+        <p className="mt-1 text-[var(--text-muted)]">Safety net: Tomorrow, in case the booking is not finished. It closes when the booking is made.</p>
+      </div> : <div className="space-y-2">
         <Field label={action === "log" ? "Next follow-up" : "Follow-up date"}><input required disabled={disabled} className={inputClassName} type="date" min={today} value={date} onChange={event => pickDate(event.target.value)} /></Field>
-        <PresetChips options={FOLLOWUP_DATE_PRESETS.map(preset => ({ label: preset.label, value: followupPresetDate(preset.days) }))} selected={date} disabled={disabled} onPick={pickDate} />
-      </div>
+        <PresetChips options={presets.map(preset => ({ label: preset.label, value: preset.date + (preset.time ? "T" + preset.time : "") }))} selected={date + (time ? "T" + time : "")} disabled={disabled} onPick={pickPreset} />
+        {action === "log" && time ? <p className="text-sm text-[var(--text-muted)]">Call at {time}</p> : null}
+      </div>}
       {action === "schedule" ? <>
-        <div className="flex flex-wrap items-end gap-3"><Field label="Time (optional)"><input disabled={disabled} className={inputClassName + " w-40"} type="time" value={time} onChange={event => setTime(event.target.value)} /></Field>{later.date === today ? <Button variant="ghost" disabled={disabled} onClick={() => { pickDate(later.date); setTime(later.time); }}>Later today</Button> : null}</div>
+        <div className="flex flex-wrap items-end gap-3"><Field label="Time (optional)"><input disabled={disabled} className={inputClassName + " w-40"} type="time" value={time} onChange={event => setTime(event.target.value)} /></Field></div>
         <Field label="Reason (optional)"><input disabled={disabled} maxLength={500} className={inputClassName} value={reason} onChange={event => setReason(event.target.value)} /></Field>
       </> : null}
       {error ? <p role="alert" className="text-sm text-[var(--danger)]">{error}</p> : null}
-      {conflict ? <Button variant="secondary" onClick={() => { onClose(); window.dispatchEvent(new CustomEvent("clinicflow:followup-changed", { detail: { clientId: context.customerId } })); }}>Close and refresh</Button> : <div className="flex gap-2">{action === "log" && onBook && result === "reached" && !pending ? <Button className="h-12 flex-1 text-base" variant="secondary" disabled={saving} onClick={() => { bookAfter.current = true; void save(); }}>Save and book</Button> : null}<Button className="h-12 flex-1 text-base" type="submit" onClick={() => { bookAfter.current = false; }} loading={saving}>{pending && !saving ? "Retry save" : action === "log" ? "Save" : "Schedule follow-up"}</Button></div>}
+      {conflict ? <Button variant="secondary" onClick={() => { onClose(); window.dispatchEvent(new CustomEvent("clinicflow:followup-changed", { detail: { clientId: context.customerId } })); }}>Close and refresh</Button> : <div className="flex gap-2">{action === "log" && onBook && result === "reached" && bookMode ? <Button className="h-12 flex-1 text-base" disabled={saving} loading={saving} onClick={() => { bookAfter.current = true; void save(); }}>{pending && !saving ? "Retry save" : "Save and book"}</Button> : <Button className="h-12 flex-1 text-base" type="submit" onClick={() => { bookAfter.current = false; }} loading={saving}>{pending && !saving ? "Retry save" : action === "log" ? "Save" : "Schedule follow-up"}</Button>}</div>}
       {pending && !saving ? <p className="text-sm" role="status">Retry to confirm this save before closing or editing.</p> : null}
     </form>
   </Drawer>;

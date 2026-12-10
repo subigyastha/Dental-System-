@@ -1,5 +1,6 @@
 "use client";
 
+import { bookedOutcome, closeOpenFollowup } from "@/lib/followup-close";
 import { DurationStepper } from "./duration-stepper";
 import { Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -666,6 +667,10 @@ export function AppointmentBookingModal({
       setIsSaving(false);
     }
 
+    if (!initialAppointment && clientMode === "existing") {
+      // R18: a confirmed booking closes the client's open follow-up (existing PATCH, retried once).
+      void closeOpenFollowup({ clientId: resolvedCustomerId, outcome: bookedOutcome(appointmentStartIso) });
+    }
     setIsDirty(false);
     onDirtyChange?.(false);
     try {

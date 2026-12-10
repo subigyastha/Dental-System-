@@ -8,7 +8,7 @@ import { Drawer, EmptyState, PageHeader } from "./elements";
 import { useQuickBook } from "./quick-book-provider";
 import { apiFetchJson } from "@/lib/api-client";
 import { isAbortedRequest, requestErrorMessage } from "@/lib/request-error";
-import { type FollowupResponse } from "@/lib/followup-work";
+import { orderTodayFollowups, type FollowupResponse } from "@/lib/followup-work";
 import { StaffFollowupDialog } from "./staff-followup-actions";
 import { FollowupClientSuggestions } from "./followup-client-suggestions";
 import { followupDateLabel } from "@/lib/staff-followup";
@@ -58,7 +58,7 @@ export function FollowupWorkQueue({ customerId, appointmentId, compact = false }
   if (appointmentId) { params.set("appointmentId", appointmentId); params.set("purpose", "post_visit"); }
   const path = "/followups?" + params.toString();
   const startBooking = (task: FollowupWorkTask) => openQuickBook({ locationId: task.visit?.locationId ?? undefined,
-    refs: { customerId: task.customerId, ...(task.visit?.providerId ? { providerId: task.visit.providerId } : {}) } });
+    refs: { customerId: task.customerId, followupTaskId: task.id, ...(task.visit?.providerId ? { providerId: task.visit.providerId } : {}) } });
   const openTask = (id: string, response?: FollowupResponse) => {
     const task = queue?.items.find(item => item.id === id);
     if (!task) return;
@@ -104,8 +104,8 @@ export function FollowupWorkQueue({ customerId, appointmentId, compact = false }
     {notice ? <p className="text-sm" ref={noticeRef} role="status" tabIndex={-1}>{notice}</p> : null}
     {error ? <EmptyState title="Follow-ups could not be loaded" body={error} actionLabel="Refresh list" onAction={() => { setCursor(null); setRevision(n => n + 1); }} /> : !queue ? <KoiSectionLoader label="Loading follow-ups" /> : <>
       <p className="text-sm text-[var(--text-muted)]" role="status">Showing {queue.items.length} of {queue.total} matching follow-ups</p>
-      {!queue.items.length ? <EmptyState title="No matching follow-ups" body="Try another search or reset filters. Create a follow-up when needed." actionLabel="Reset filters" onAction={reset} /> : layout === "table" ? <FollowupWorkTable items={queue.items} sort={sort} onSort={changeSort} onOpen={openTask} onSchedule={id => openTask(id, "reschedule")} onHistory={id => { openTask(id); setSelectedAction("history"); }} onBook={canBook ? startBooking : undefined} />
-        : <FollowupStatusBoard items={queue.items} counts={queue.statusCounts} onOpen={openTask} onSchedule={id => openTask(id, "reschedule")} onBook={canBook ? startBooking : undefined} />}
+      {!queue.items.length ? <EmptyState title="No matching follow-ups" body="Try another search or reset filters. Create a follow-up when needed." actionLabel="Reset filters" onAction={reset} /> : layout === "table" ? <FollowupWorkTable items={period === "today" && sort.key === "due" && sort.direction === "asc" ? orderTodayFollowups(queue.items) : queue.items} sort={sort} onSort={changeSort} onOpen={openTask} onSchedule={id => openTask(id, "reschedule")} onHistory={id => { openTask(id); setSelectedAction("history"); }} onBook={canBook ? startBooking : undefined} />
+        : <FollowupStatusBoard items={period === "today" ? orderTodayFollowups(queue.items) : queue.items} counts={queue.statusCounts} onOpen={openTask} onSchedule={id => openTask(id, "reschedule")} onBook={canBook ? startBooking : undefined} />}
       {queue.page.hasMore ? <Button loading={loadingMore} onClick={() => setCursor(queue.page.nextCursor)} variant="secondary">Load more follow-ups</Button> : null}
     </>}
     {!compact ? <details className="rounded-lg border border-[var(--border)] p-4" onToggle={event => setDiscoveryOpen(event.currentTarget.open)}><summary className="cursor-pointer text-sm font-medium">Find clients to contact</summary><div className="mt-4 space-y-4"><div className="flex flex-wrap gap-2">{([ ["recent", "Recent visits"], ["not_contacted", "Not contacted"] ] as const).map(([key, label]) => <Button key={key} variant={discovery === key ? "primary" : "secondary"} onClick={() => setDiscovery(key)}>{label}</Button>)}</div>{discoveryOpen ? <FollowupClientSuggestions key={discovery} preset={discovery} /> : null}</div></details> : null}
