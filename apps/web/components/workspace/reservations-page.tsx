@@ -2,8 +2,6 @@
 
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import Link from "next/link";
-import { getPrimaryAppointmentAction } from "@/lib/appointment-workflow";
 import { scheduleLoadErrorMessage } from "@/lib/schedule-day";
 import { buildDayTimeline, replacementCancellationNote, groupScheduleSlots, type ScheduleDisplayGroup, type ScheduleSlot } from "@/lib/schedule-display";
 import {
@@ -13,8 +11,6 @@ import {
   ChevronRight,
   Eye,
   Filter,
-  PencilLine,
-  Trash2,
 } from "lucide-react";
 
 import {
@@ -23,12 +19,12 @@ import {
   DualDateDisplay,
 } from "@/components/calendar-ui";
 import { KoiSectionLoader } from "@/components/koi-loader";
-import { Button, Panel, PriorityTag, StatusPill } from "@/components/ui";
+import { Button, Panel, StatusPill } from "@/components/ui";
 import { AppointmentBookingModal } from "@/components/workspace/appointment-booking-modal";
+import { AppointmentDetailDrawer } from "@/components/workspace/appointment-detail-drawer";
 import { useWorkspaceApp } from "@/components/workspace/app-state";
 import {
   EmptyState,
-  Modal,
   PageHeader,
   inputClassName,
 } from "@/components/workspace/elements";
@@ -38,8 +34,6 @@ import {
 } from "@/components/workspace/mobile-workspace-nav";
 import { useSecureSignOut } from "@/components/workspace/secure-sign-out";
 import { useQuickBook } from "@/components/workspace/quick-book-provider";
-import { FollowupClientSuggestions } from "./followup-client-suggestions";
-import { VisitPaymentButton } from "./finance/visit-payment";
 import {
   buildAppointmentView,
   formatClockRange,
@@ -190,6 +184,7 @@ export function ReservationsPage({
   } | null>(null);
   const [selectedAppointment, setSelectedAppointment] = useState<Appointment | null>(null);
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+  const [backgroundNotice, setBackgroundNotice] = useState<string | null>(null);
   const appointmentOverlay = resolveAppointmentOverlay(
     Boolean(bookingState),
     Boolean(selectedAppointment),
@@ -790,13 +785,20 @@ export function ReservationsPage({
           onClose={() => setBookingState(null)}
         />
       ) : appointmentOverlay === "details" && selectedAppointment ? (
-        <AppointmentDetailModal
+        <AppointmentDetailDrawer
+          key={selectedAppointment.id}
           appointment={buildAppointmentView(
             selectedAppointment,
             data.customers,
             data.providers,
             data.services,
           )}
+          onBackgroundError={setBackgroundNotice}
+          onBookNext={canQuickBook ? () => {
+            const visit = selectedAppointment;
+            setSelectedAppointment(null);
+            openQuickBook({ locationId: data.locations[0]?.id, refs: { customerId: visit.customerId, providerId: visit.providerId } });
+          } : undefined}
           onClose={() => setSelectedAppointment(null)}
           onDelete={async () => {
             await deleteAppointment(selectedAppointment.id);
@@ -818,11 +820,18 @@ export function ReservationsPage({
             })
           }
           onStatusChange={async (status, reason) => {
-            await updateAppointmentStatus(selectedAppointment.id, status, reason);
-            if (status === "Completed") setSelectedAppointment({ ...selectedAppointment, status: "Completed" });
-            else setSelectedAppointment(null);
+            const id = selectedAppointment.id;
+            await updateAppointmentStatus(id, status, reason);
+            // The drawer decides when to close; a send that lands after close must not reopen it.
+            setSelectedAppointment((current) => current?.id === id ? { ...current, status } : current);
           }}
         />
+      ) : null}
+      {backgroundNotice ? (
+        <div role="alert" className="fixed inset-x-4 bottom-20 z-[80] flex items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950 shadow-lg sm:inset-x-auto sm:right-6 sm:w-[420px]">
+          <span>{backgroundNotice}</span>
+          <Button variant="ghost" onClick={() => setBackgroundNotice(null)}>Dismiss</Button>
+        </div>
       ) : null}
     </div>
   );
@@ -2434,164 +2443,6 @@ export function MobileDayScheduleList({
           </div>
         ) : null}
       </div>
-    </div>
-  );
-}
-
-function AppointmentDetailModal({
-  appointment,
-  onClose,
-  onDelete,
-  onEdit,
-  onReschedule,
-  onStatusChange,
-}: {
-  appointment: ReturnType<typeof buildAppointmentView>;
-  onClose: () => void;
-  onDelete: () => Promise<void>;
-  onEdit: () => void;
-  onReschedule: () => void;
-  onStatusChange: (status: "Confirmed" | "CheckedIn" | "InProgress" | "Completed" | "Cancelled" | "NoShow", reason?: string) => Promise<void>;
-}) {
-  const [isDeleting, setIsDeleting] = useState(false);
-  const [isUpdating, setIsUpdating] = useState(false);
-  const [reasonAction, setReasonAction] = useState<"Cancelled" | "NoShow" | null>(null);
-  const [reason, setReason] = useState("");
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [archiveConfirmationOpen, setArchiveConfirmationOpen] = useState(false);
-  const nextAction = getPrimaryAppointmentAction(appointment.status);
-
-  async function runStatusChange(
-    status: "Confirmed" | "CheckedIn" | "InProgress" | "Completed" | "Cancelled" | "NoShow",
-    statusReason?: string,
-  ) {
-    setIsUpdating(true);
-    setActionError(null);
-    try {
-      await onStatusChange(status, statusReason);
-      setIsUpdating(false);
-    } catch (error) {
-      setActionError(error instanceof Error ? error.message : "The appointment could not be updated.");
-      setIsUpdating(false);
-    }
-  }
-
-  return (
-    <Modal
-      onClose={onClose}
-      title="Appointment details"
-    >
-      <div className="space-y-5">
-        <section className="rounded-xl border border-[var(--border)] bg-[var(--surface-muted)] p-4">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <div className="truncate text-lg font-semibold text-[var(--foreground)]">
-                <Link className="underline decoration-dotted underline-offset-4" href={`/clients/${encodeURIComponent(appointment.customerId)}`}>{appointment.customer?.name ?? "Unknown Client"}</Link>
-              </div>
-              <div className="mt-1 text-sm text-[var(--text-muted)]">
-                {appointment.procedureLabel}
-              </div>
-            </div>
-            <StatusPill status={appointment.status} />
-          </div>
-          <div className="mt-3 flex flex-wrap gap-2">
-            <PriorityTag priority={appointment.priority} />
-            <span className="rounded-full border border-[var(--border)] bg-white px-2.5 py-1 text-xs text-[var(--text-muted)]">
-              {appointment.communicationState}
-            </span>
-          </div>
-        </section>
-
-        {nextAction ? (
-          <Button className="h-12 w-full" disabled={isUpdating} loading={isUpdating} loadingLabel="Updating appointment" onClick={() => void runStatusChange(nextAction.status)}>
-            {nextAction.label}
-          </Button>
-        ) : null}
-
-        <section className="grid gap-3 sm:grid-cols-2" aria-label="Appointment information">
-          <AppointmentDetailField label="When">
-            {new Date(appointment.startsAtIso).toLocaleDateString("en-NP", { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kathmandu" })}
-            {" · "}{formatClockRange(appointment.startsAtIso, appointment.durationMinutes, appointment.bufferMinutes)}
-          </AppointmentDetailField>
-          <AppointmentDetailField label="Provider">
-            {appointment.provider?.name ?? "Unassigned"}
-          </AppointmentDetailField>
-          <AppointmentDetailField label="Duration">
-            {appointment.durationMinutes} min{appointment.bufferMinutes ? ` + ${appointment.bufferMinutes} min buffer` : ""}
-          </AppointmentDetailField>
-        </section>
-
-        {appointment.status === "Cancelled" ? <p className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">Cancelled: {appointment.cancellationReason || "Reason not recorded"}</p> : null}
-        {appointment.notes ? (
-          <section className="rounded-xl border border-[var(--border)] p-4">
-            <h3 className="text-sm font-semibold text-[var(--foreground)]">Notes</h3>
-            <p className="mt-2 whitespace-pre-wrap text-sm text-[var(--text-muted)]">{appointment.notes}</p>
-          </section>
-        ) : null}
-
-        <section className="grid gap-3 border-t border-[var(--border)] pt-4 sm:grid-cols-[1fr_auto]">
-          {appointment.status === "Completed" ? <div className="space-y-3"><h3 className="text-sm font-semibold">Follow-up</h3><FollowupClientSuggestions appointmentId={appointment.id} /></div> : <div />}
-          <div className="flex items-start"><VisitPaymentButton appointmentId={appointment.id} clientId={appointment.customerId} clientName={appointment.customer?.name ?? "Client"} description={appointment.procedureLabel} /></div>
-        </section>
-
-        <section>
-          <div className="grid grid-cols-2 gap-2">
-            <Button disabled={isUpdating} onClick={onEdit} variant="secondary"><PencilLine size={16} />Edit</Button>
-            {["Scheduled", "Confirmed"].includes(appointment.status) ? <Button disabled={isUpdating} onClick={onReschedule} variant="secondary">Reschedule</Button> : null}
-            {["Scheduled", "Confirmed"].includes(appointment.status) ? <Button disabled={isUpdating} onClick={() => { setReasonAction("NoShow"); setReason(""); }} variant="ghost">Mark no-show</Button> : null}
-            {["Scheduled", "Confirmed"].includes(appointment.status) ? <Button disabled={isUpdating} onClick={() => { setReasonAction("Cancelled"); setReason(""); }} variant="ghost">Cancel</Button> : null}
-          </div>
-        </section>
-
-        {reasonAction ? (
-          <section className="rounded-xl border border-amber-200 bg-amber-50 p-4">
-            <label className="block text-sm font-semibold text-amber-950">
-              {reasonAction === "Cancelled" ? "Cancellation reason" : "No-show reason"}
-              <textarea className="mt-2 min-h-24 w-full rounded-lg border border-amber-200 bg-white px-3 py-2 text-sm font-normal text-[var(--foreground)] outline-none focus:border-[var(--accent)]" onChange={(event) => setReason(event.target.value)} placeholder="Required for the audit history" value={reason} />
-            </label>
-            <div className="mt-3 flex justify-end gap-2">
-              <Button disabled={isUpdating} onClick={() => setReasonAction(null)} variant="ghost">Keep appointment</Button>
-              <Button disabled={!reason.trim() || isUpdating} loading={isUpdating} loadingLabel="Updating appointment" onClick={() => void runStatusChange(reasonAction, reason.trim())}>
-                Confirm {reasonAction === "Cancelled" ? "cancellation" : "no-show"}
-              </Button>
-            </div>
-          </section>
-        ) : null}
-
-        <section className="border-t border-[var(--border)] pt-4">
-          {!archiveConfirmationOpen ? (
-            <Button disabled={isUpdating} onClick={() => setArchiveConfirmationOpen(true)} variant="ghost"><Trash2 size={16} />Archive appointment</Button>
-          ) : (
-            <div className="rounded-xl border border-rose-200 bg-rose-50 p-4">
-              <p className="text-sm font-semibold text-rose-900">Archive this appointment?</p>
-              <p className="mt-1 text-xs text-rose-800">It leaves active scheduling views while its history remains governed.</p>
-              <div className="mt-3 flex justify-end gap-2">
-                <Button disabled={isDeleting} onClick={() => setArchiveConfirmationOpen(false)} variant="ghost">Keep appointment</Button>
-                <Button disabled={isDeleting} loading={isDeleting} loadingLabel="Archiving appointment" onClick={async () => {
-                  setIsDeleting(true);
-                  setActionError(null);
-                  try {
-                    await onDelete();
-                  } catch (error) {
-                    setActionError(error instanceof Error ? error.message : "The appointment could not be archived.");
-                    setIsDeleting(false);
-                  }
-                }} variant="secondary">Archive</Button>
-              </div>
-            </div>
-          )}
-        </section>
-        {actionError ? <p className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700" role="alert">{actionError}</p> : null}
-      </div>
-    </Modal>
-  );
-}
-
-function AppointmentDetailField({ children, label }: { children: React.ReactNode; label: string }) {
-  return (
-    <div className="rounded-xl border border-[var(--border)] bg-white p-3">
-      <div className="text-[12px] font-semibold text-[var(--text-muted)]">{label}</div>
-      <div className="mt-1 text-sm font-medium text-[var(--foreground)]">{children}</div>
     </div>
   );
 }

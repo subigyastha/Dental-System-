@@ -15,7 +15,7 @@ export function Button({
   type = "button",
 }: {
   children: ReactNode;
-  variant?: "primary" | "secondary" | "ghost";
+  variant?: "primary" | "secondary" | "ghost" | "danger";
   className?: string;
   disabled?: boolean;
   loading?: boolean;
@@ -33,6 +33,8 @@ export function Button({
           "border border-[var(--border)] bg-[var(--surface)] text-[var(--foreground)] hover:bg-[var(--surface-muted)]",
         variant === "ghost" &&
           "text-[var(--text-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink)]",
+        variant === "danger" &&
+          "bg-[var(--danger)] text-white hover:opacity-90",
         className,
       )}
       disabled={disabled || loading}
