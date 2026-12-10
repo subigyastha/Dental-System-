@@ -9,6 +9,7 @@ import { BookingAvailabilityController } from "./booking-availability.controller
 import { BookingAvailabilityService } from "./booking-availability.service";
 import { BookingBootstrapService } from "./booking-bootstrap.service";
 import { BookingConfirmationService } from "./booking-confirmation.service";
+import { PastAppointmentService } from "./past-appointment.service";
 import { DashboardV1Controller } from "./dashboard-v1.controller";
 import { DashboardBootstrapService } from "./dashboard-bootstrap.service";
 import { FinanceLedgerService } from "./finance-ledger.service";
@@ -49,6 +50,7 @@ import { ClinicSettingsService } from "./clinic-settings.service";
     BookingAvailabilityService,
     BookingBootstrapService,
     BookingConfirmationService,
+    PastAppointmentService,
     DashboardBootstrapService,
     ClientsV1Service,
     FinanceLedgerService,
