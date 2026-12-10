@@ -4,6 +4,7 @@ import { CalendarDays, ChevronRight, MoreHorizontal, PhoneCall, Plus, UserSquare
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect } from "react";
 import { InstallAppButton } from "@/components/pwa-provider";
+import { useWorkspaceModules } from "@/components/workspace/use-workspace-modules";
 import { useWorkspaceApp } from "./app-state";
 
 /** Roles that can open Follow-ups; matches the desktop sidebar entry. */
@@ -117,6 +118,8 @@ export function MobileWorkspaceMoreSheet({
   onLogout: () => void;
   onNavigate: (href: string) => void;
 }) {
+  // Switched-off clinic modules are hidden here for every caller.
+  const modules = useWorkspaceModules();
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
@@ -149,19 +152,19 @@ export function MobileWorkspaceMoreSheet({
           </button>
         </div>
         <div className="space-y-2">
-          {hasMySchedule ? (
+          {hasMySchedule && modules.my_schedule ? (
             <MobileMoreSheetAction label="My schedule" onClick={() => onNavigate("/my-schedule")} />
           ) : null}
-          {hasBillingAccess ? (
+          {hasBillingAccess && modules.finance ? (
             <MobileMoreSheetAction label="Finance" onClick={() => onNavigate("/billing")} />
           ) : null}
-          {hasInventoryAccess ? (
+          {hasInventoryAccess && modules.inventory ? (
             <MobileMoreSheetAction label="Inventory" onClick={() => onNavigate("/inventory")} />
           ) : null}
           {hasStaffAccess ? (
             <MobileMoreSheetAction label="Staff" onClick={() => onNavigate("/staff")} />
           ) : null}
-          {hasArchiveAccess ? (
+          {hasArchiveAccess && modules.archive ? (
             <MobileMoreSheetAction label="Archive center" onClick={() => onNavigate("/archive")} />
           ) : null}
           {hasSettingsAccess ? (

@@ -39,6 +39,8 @@ import {
   useSecureSignOut,
 } from "@/components/workspace/secure-sign-out";
 import type { SessionUser } from "@/lib/domain";
+import { isPathEnabled, type ModuleSwitches } from "@/lib/module-switches";
+import { useWorkspaceModules } from "@/components/workspace/use-workspace-modules";
 
 type NavItem = {
   href: string;
@@ -80,7 +82,11 @@ function isVisible(
   canAccessInventory: boolean,
   canAccessStaff: boolean,
   canAccessSettings: boolean,
+  modules: ModuleSwitches,
 ) {
+  if (!isPathEnabled(item.href, modules)) {
+    return false;
+  }
   if (item.requiresProvider && !user.providerId) {
     return false;
   }
@@ -120,6 +126,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
   const [activePopover, setActivePopover] = useState<"notifications" | "profile" | null>(null);
   const [isAttentionHovered, setIsAttentionHovered] = useState(false);
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+  const modules = useWorkspaceModules();
 
   useEffect(() => {
     const header = headerRef.current;
@@ -152,9 +159,10 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
         workspaceBootstrap.context.capabilities.canAccessInventory,
         workspaceBootstrap.context.capabilities.canAccessStaff,
         workspaceBootstrap.context.capabilities.canAccessSettings,
+        modules,
       ),
     );
-  }, [sessionUser, workspaceBootstrap.context.capabilities.canAccessInventory, workspaceBootstrap.context.capabilities.canAccessSettings, workspaceBootstrap.context.capabilities.canAccessStaff]);
+  }, [modules, sessionUser, workspaceBootstrap.context.capabilities.canAccessInventory, workspaceBootstrap.context.capabilities.canAccessSettings, workspaceBootstrap.context.capabilities.canAccessStaff]);
 
   const notifications = useMemo(() => {
     if (data.dataScope === "shell") {
@@ -199,7 +207,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
   const hasArchiveAccess = sessionRoles.some((role) => archiveRoles.includes(role));
   const hasInventoryAccess = workspaceBootstrap.context.capabilities.canAccessInventory;
   const hasStaffAccess = workspaceBootstrap.context.capabilities.canAccessStaff;
-  const scheduleHref = sessionUser.providerId ? "/my-schedule" : "/reservations";
+  const scheduleHref = sessionUser.providerId && modules.my_schedule ? "/my-schedule" : "/reservations";
   const pageTitle = visibleNavItems.find((item) => isCurrentPath(pathname, item.href))?.label ?? "Workspace";
   const locationName = workspaceBootstrap.locations[0]?.name ?? data.locations[0]?.name;
 

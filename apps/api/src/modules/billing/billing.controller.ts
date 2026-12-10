@@ -16,6 +16,7 @@ import {
 
 import { ServiceSession } from "../auth/request-session";
 
+import { RequireModule } from "../module-switches/require-module";
 import { BillingService } from "./billing.service";
 import { CreateInvoiceDto } from "./dto/create-invoice.dto";
 import { ListInvoicesDto } from "./dto/list-invoices.dto";
@@ -36,6 +37,7 @@ class LegacyBillingRetiredGuard implements CanActivate {
 }
 
 @Controller("billing")
+@RequireModule("finance")
 @UseGuards(LegacyBillingRetiredGuard)
 export class BillingController {
   constructor(

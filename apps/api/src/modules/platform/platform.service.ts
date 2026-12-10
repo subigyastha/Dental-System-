@@ -2,6 +2,14 @@ import { BadRequestException, ForbiddenException, Inject, Injectable, NotFoundEx
 import { SupportAccessGrantStatus, UserRole } from "@prisma/client";
 
 import { AuthService, type AuthSession, type AuthSessionReference } from "../auth/auth.service";
+import {
+  CORE_ONLY_DISABLED_MODULES,
+  MODULE_DESCRIPTIONS,
+  MODULE_KEYS,
+  isModuleKey,
+  type ModuleKey,
+} from "../module-switches/module-keys";
+import { resolveModuleSwitches } from "../module-switches/module-switch.service";
 import { PrismaService } from "../prisma/prisma.service";
 import { CreateSupportAccessGrantDto } from "./dto/create-support-access-grant.dto";
 import { UpdateFeatureFlagDto } from "./dto/update-feature-flag.dto";
@@ -40,10 +48,62 @@ export class PlatformService {
 
   async listFeatureFlags(authorization?: AuthSessionReference) {
     await this.requireSuperAdmin(authorization);
-    return this.prisma.platformFeatureFlag.findMany({
+    const flags = await this.prisma.platformFeatureFlag.findMany({
       select: { key: true, enabled: true, description: true, updatedAt: true, updatedByUserId: true },
       orderBy: { key: "asc" },
     });
+    // Module keys are listed even before a row exists. A missing row means ON.
+    const stored = new Set(flags.map((flag) => flag.key));
+    const virtualModules = MODULE_KEYS.filter((key) => !stored.has(key)).map((key) => ({
+      key,
+      enabled: true,
+      description: MODULE_DESCRIPTIONS[key],
+      updatedAt: null,
+      updatedByUserId: null,
+    }));
+    return [...flags, ...virtualModules]
+      .map((flag) => ({ ...flag, isModule: isModuleKey(flag.key) }))
+      .sort((left, right) => left.key.localeCompare(right.key));
+  }
+
+  /** The resolved module switches for one clinic (override, else global, else ON). */
+  async listOrganizationModules(organizationId: string, authorization?: AuthSessionReference) {
+    await this.requireSuperAdmin(authorization);
+    await this.requireOrganization(organizationId);
+    const [switches, overrides] = await Promise.all([
+      resolveModuleSwitches(this.prisma, organizationId),
+      this.prisma.organizationFeatureOverride.findMany({
+        where: { organizationId, featureKey: { in: [...MODULE_KEYS] } },
+        select: { featureKey: true },
+      }),
+    ]);
+    const overridden = new Set(overrides.map((row) => row.featureKey));
+    return {
+      organizationId,
+      modules: MODULE_KEYS.map((key) => ({ key, enabled: switches[key], overridden: overridden.has(key) })),
+    };
+  }
+
+  /**
+   * Production clinics start with only the core switches on. Provisioning a
+   * new production clinic calls this once; it turns off every non-core module
+   * for that clinic and leaves other clinics untouched.
+   */
+  async applyCoreOnlyModules(organizationId: string, reason: string, authorization?: AuthSessionReference) {
+    const actor = await this.requireSuperAdmin(authorization);
+    if (!reason.trim()) throw new BadRequestException("Core-only preset reason is required");
+    await this.requireOrganization(organizationId);
+    await this.ensureModuleFlags(CORE_ONLY_DISABLED_MODULES, actor.id);
+    await this.prisma.$transaction(CORE_ONLY_DISABLED_MODULES.map((featureKey) =>
+      this.prisma.organizationFeatureOverride.upsert({
+        where: { organizationId_featureKey: { organizationId, featureKey } },
+        create: { organizationId, featureKey, enabled: false, reason: reason.trim(), updatedByUserId: actor.id },
+        update: { enabled: false, reason: reason.trim(), updatedByUserId: actor.id },
+      })));
+    await this.audit(actor, "organization_feature_override", organizationId, "core_only_preset", {
+      organizationId, disabled: [...CORE_ONLY_DISABLED_MODULES], reason: reason.trim(),
+    }, organizationId);
+    return this.listOrganizationModules(organizationId, actor);
   }
 
   async updateFeatureFlag(key: string, dto: UpdateFeatureFlagDto, authorization?: AuthSessionReference) {
@@ -66,6 +126,7 @@ export class PlatformService {
   ) {
     const actor = await this.requireSuperAdmin(authorization);
     if (!dto.reason.trim()) throw new BadRequestException("Feature override reason is required");
+    if (isModuleKey(featureKey)) await this.ensureModuleFlags([featureKey], actor.id);
     const [flag, organization] = await Promise.all([
       this.prisma.platformFeatureFlag.findUnique({ where: { key: featureKey }, select: { key: true } }),
       this.prisma.organization.findUnique({ where: { id: organizationId }, select: { id: true } }),
@@ -141,6 +202,22 @@ export class PlatformService {
     });
     await this.audit(actor, "support_access_grant", id, "revoked", { reason: reason.trim(), previousStatus: grant.status }, grant.organizationId);
     return revoked;
+  }
+
+  /** Module flags default ON; create the row so a clinic override can reference it. */
+  private async ensureModuleFlags(keys: readonly ModuleKey[], actorId: string) {
+    for (const key of keys) {
+      await this.prisma.platformFeatureFlag.upsert({
+        where: { key },
+        create: { key, enabled: true, description: MODULE_DESCRIPTIONS[key], updatedByUserId: actorId },
+        update: {},
+      });
+    }
+  }
+
+  private async requireOrganization(organizationId: string) {
+    const organization = await this.prisma.organization.findUnique({ where: { id: organizationId }, select: { id: true } });
+    if (!organization) throw new NotFoundException("Organization not found");
   }
 
   private async requireSuperAdmin(authorization?: AuthSessionReference): Promise<AuthSession> {
