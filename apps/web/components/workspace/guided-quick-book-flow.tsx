@@ -57,7 +57,7 @@ import {
   type GuidedBookingDraft,
   type GuidedBookingStep,
 } from "@/lib/guided-booking";
-import type { ProviderSlotResponse } from "@/lib/domain";
+import type { Appointment, ProviderSlotResponse } from "@/lib/domain";
 import { BOOKING_LIMIT_DAYS, bookingDateLimits, isBeyondBookingLimit } from "@/lib/booking-window";
 import { apiFetchJson } from "@/lib/api-client";
 import { clinicDateTime } from "@/lib/followup-work";
@@ -65,6 +65,7 @@ import { shortDateLabel } from "@/lib/followup-presets";
 import { bookedOutcome, closeOpenFollowup } from "@/lib/followup-close";
 import { staffFollowupDate } from "@/lib/staff-followup";
 import { chooseUpcomingNotice, type ClientUpcoming, type UpcomingNotice } from "@/lib/upcoming-booking";
+import { findUpcomingAppointment } from "@/lib/appointment-change";
 import { bookingTimeList, pastConfirmMessage } from "@/lib/past-booking";
 import { PastBookingPanel } from "@/components/workspace/past-booking-panel";
 
@@ -75,12 +76,22 @@ const choiceClass =
 const selectedChoiceClass =
   "border-[var(--selected-border)] bg-[var(--accent-soft)] ring-1 ring-[var(--selected-border)]";
 
+/** "Move that one here": the client's same-day visit, and the time picked in this booking. */
+export type MoveExistingRequest = {
+  appointment: Appointment;
+  slotIso?: string;
+  providerId?: string;
+  date: string;
+};
+
 export function GuidedQuickBookFlow({
   onBack,
   defaultCustomerId,
+  onMoveExisting,
 }: {
   onBack?: () => void;
   defaultCustomerId?: string;
+  onMoveExisting?: (request: MoveExistingRequest) => void;
   [key: string]: unknown;
 }) {
   const app = useWorkspaceApp();
@@ -215,12 +226,30 @@ export function GuidedQuickBookFlow({
     limitRequestId.current = "";
     setLimitFollowup({ state: "idle", error: null });
   }, [draft.date, upcomingClientId]);
+  // Only offered when the visit is in the schedule data already loaded (its id is needed).
+  const sameDayAppointment = upcomingNotice?.kind === "same-day" && onMoveExisting
+    ? findUpcomingAppointment(app.data.appointments, upcomingClientId, upcomingNotice.atIso)
+    : null;
+  async function moveExistingHere() {
+    if (!sameDayAppointment || !onMoveExisting) return;
+    const hold = draftRef.current.hold;
+    // Free this booking's hold first so the visit can move into that time.
+    if (hold?.status === "active") await releaseBookingSlotHold(hold.id).catch(() => undefined);
+    onMoveExisting({
+      appointment: sameDayAppointment,
+      slotIso: pastSlot ? undefined : draftRef.current.selectedSlotIso || undefined,
+      providerId: draftRef.current.providerId || undefined,
+      date: bookingDateKey,
+    });
+  }
   const upcomingStrip = upcomingNotice ? (
     <UpcomingStrip
       acknowledged={!upcomingBlocked}
       clientId={upcomingClientId}
+      doctorName={sameDayAppointment?.providerSummary?.name}
       notice={upcomingNotice}
       onBookAnyway={() => upcomingNotice.kind === "same-day" && setUpcomingAck(upcomingNotice.atIso)}
+      onMoveHere={sameDayAppointment ? () => void moveExistingHere() : undefined}
     />
   ) : null;
 
@@ -1564,8 +1593,6 @@ export function GuidedQuickBookFlow({
                 "Not selected"
               )}
             </dd>
-            <dt className="text-[var(--text-muted)]">Priority</dt>
-            <dd className="font-medium">{draft.priority}</dd>
           </dl>
           <details className="rounded-lg border border-[var(--border)] p-3">
             <summary className="cursor-pointer text-sm font-semibold">
@@ -1875,15 +1902,16 @@ function HoldStatus({
   );
 }
 
-function UpcomingStrip({ acknowledged, clientId, notice, onBookAnyway }: { acknowledged: boolean; clientId: string; notice: NonNullable<UpcomingNotice>; onBookAnyway: () => void }) {
+function UpcomingStrip({ acknowledged, clientId, doctorName, notice, onBookAnyway, onMoveHere }: { acknowledged: boolean; clientId: string; doctorName?: string; notice: NonNullable<UpcomingNotice>; onBookAnyway: () => void; onMoveHere?: () => void }) {
   const viewHref = "/clients/" + encodeURIComponent(clientId);
   if (notice.kind === "same-day") {
     const time = clinicDateTime(new Date(notice.atIso)).time;
     return (
       <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950" role="status">
-        <p className="font-medium">Already booked today {time}.{acknowledged ? " Booking another visit anyway." : ""}</p>
+        <p className="font-medium">Already booked today {time}{doctorName ? ` · ${doctorName}` : ""}.{acknowledged ? " Booking another visit anyway." : ""}</p>
         {!acknowledged ? (
           <div className="flex flex-wrap gap-2">
+            {onMoveHere ? <Button onClick={onMoveHere} variant="secondary">Move that one here</Button> : null}
             <a className="inline-flex min-h-10 items-center rounded-md border border-amber-300 bg-white px-3 font-medium" href={viewHref} rel="noopener" target="_blank">View that visit</a>
             <Button onClick={onBookAnyway} variant="secondary">Book anyway</Button>
           </div>
@@ -1957,7 +1985,7 @@ function Footer({ children }: { children: ReactNode }) {
 }
 
 /** One picker for catalog services and a one-off "Other" procedure (replaces the type select + service select). */
-function ProcedurePicker({ autoFocus = false, services, selectedServiceId, isCustom, customName, disabled, onChooseService, onChooseCustom, onCustomName }: {
+export function ProcedurePicker({ autoFocus = false, services, selectedServiceId, isCustom, customName, disabled, onChooseService, onChooseCustom, onCustomName }: {
   autoFocus?: boolean; services: Array<{ id: string; name: string; durationMinutes: number }>; selectedServiceId: string; isCustom: boolean; customName: string; disabled: boolean;
   onChooseService: (service: { id: string; durationMinutes: number }) => void; onChooseCustom: () => void; onCustomName: (value: string) => void;
 }) {

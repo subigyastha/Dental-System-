@@ -6,7 +6,8 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Button } from "@/components/ui";
 import { useWorkspaceApp } from "@/components/workspace/app-state";
 import { Drawer } from "@/components/workspace/elements";
-import { GuidedQuickBookFlow as AppointmentBookingModal } from "@/components/workspace/guided-quick-book-flow";
+import { AppointmentBookingModal as AppointmentChangeDrawer } from "@/components/workspace/appointment-booking-modal";
+import { GuidedQuickBookFlow as AppointmentBookingModal, type MoveExistingRequest } from "@/components/workspace/guided-quick-book-flow";
 import { useQuickBook } from "@/components/workspace/quick-book-provider";
 
 export function QuickBookSurface() {
@@ -15,6 +16,21 @@ export function QuickBookSurface() {
   const [locationBackConfirmationOpen, setLocationBackConfirmationOpen] =
     useState(false);
   const locationBackTriggerRef = useRef<HTMLElement | null>(null);
+  // "Move that one here": the booking closes and the same-day visit's reschedule opens.
+  const [moveRequest, setMoveRequest] = useState<MoveExistingRequest | null>(null);
+
+  if (moveRequest) {
+    return (
+      <AppointmentChangeDrawer
+        defaultProviderId={moveRequest.providerId}
+        initialAppointment={moveRequest.appointment}
+        initialDate={moveRequest.date}
+        initialSlotIso={moveRequest.slotIso}
+        mode="reschedule"
+        onClose={() => setMoveRequest(null)}
+      />
+    );
+  }
 
   if (!quickBook.isOpen) {
     return null;
@@ -156,6 +172,10 @@ export function QuickBookSurface() {
         }
         onClose={quickBook.requestClose}
         onDirtyChange={quickBook.setDirty}
+        onMoveExisting={(request: MoveExistingRequest) => {
+          quickBook.setDirty(false);
+          if (quickBook.requestClose()) setMoveRequest(request);
+        }}
         stepLabel={
           locations.length > 1
             ? "Appointment details"
