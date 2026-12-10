@@ -114,6 +114,16 @@ const crossProviderBookingRoles = new Set([
   "Scheduler",
 ]);
 
+/** A day picked in Month is the chosen date, so Day and Week open on it (study §2). */
+export function selectMonthDay(
+  dateKey: string,
+  setDayDetailsDate: (dateKey: string) => void,
+  setSelectedDate: (dateKey: string) => void,
+) {
+  setDayDetailsDate(dateKey);
+  setSelectedDate(dateKey);
+}
+
 export function resolveAppointmentOverlay(
   hasEditor: boolean,
   hasDetails: boolean,
@@ -667,7 +677,7 @@ export function ReservationsPage({
                 onChangeMonth={(months) =>
                   setMonthAnchorDate(shiftCalendarPage(monthAnchorDate, calendarMode, months))
                 }
-                onDaySelect={setSelectedDayDetailsDate}
+                onDaySelect={(dateKey) => selectMonthDay(dateKey, setSelectedDayDetailsDate, setSelectedDate)}
                 onOpenDay={(dateKey) => {
                   setSelectedDayDetailsDate(dateKey);
                   setSelectedDate(dateKey);
@@ -1059,7 +1069,7 @@ export function MobileReservationsView({
             calendarMode={calendarMode}
             grid={monthGrid}
             onChangeMonth={onChangeMonth}
-            onDaySelect={(dateKey) => { onSelectDayDetailsDate(dateKey); onSelectDate(dateKey); }}
+            onDaySelect={(dateKey) => selectMonthDay(dateKey, onSelectDayDetailsDate, onSelectDate)}
             onOpenDay={(dateKey) => { onSelectDayDetailsDate(dateKey); onSelectDate(dateKey); onChangeView("day"); }}
             selectedDate={selectedDayDetailsDate}
             summaries={monthSummaries}
@@ -1844,6 +1854,8 @@ type DayScheduleProps = {
   scheduleGrid: ProviderDayScheduleGrid;
 };
 
+const SCHEDULE_ROW_MIN_HEIGHT = "5rem";
+
 export const ScheduleGridTable = memo(function ScheduleGridTable({
   appointmentById,
   lockedProviderId,
@@ -1901,8 +1913,9 @@ export const ScheduleGridTable = memo(function ScheduleGridTable({
         className="grid"
         style={{
           gridTemplateColumns: `64px ${layouts.map((layout) => `repeat(${layout.laneCount}, minmax(150px, 1fr)) 36px`).join(" ")}`,
+          // Rows keep a minimum height and grow to fit their cards, so nothing is clipped (R6).
           gridTemplateRows: slotStarts.length
-            ? `auto repeat(${slotStarts.length}, 80px)`
+            ? `auto repeat(${slotStarts.length}, minmax(${SCHEDULE_ROW_MIN_HEIGHT}, auto))`
             : "auto",
         }}
       >
@@ -2094,7 +2107,7 @@ const ScheduleGridCell = memo(function ScheduleGridCell({
   return (
     <button
       aria-label={label}
-      className={`relative z-[1] min-h-0 min-w-0 overflow-hidden px-3 ${rowSpan === 1 ? "py-1" : "py-2"} text-left transition ${booked ? "m-1 flex flex-col justify-start rounded-lg border border-[var(--border)] hover:brightness-95" : "border-b border-r border-[var(--border)] hover:bg-[var(--surface-muted)]"}`}
+      className={`relative z-[1] min-w-0 px-3 ${rowSpan === 1 ? "py-1" : "py-2"} text-left transition ${booked ? "m-1 flex flex-col justify-start rounded-lg border border-[var(--border)] hover:brightness-95" : "border-b border-r border-[var(--border)] hover:bg-[var(--surface-muted)]"}`}
       data-appointment-id={booked ? slot.appointmentId : undefined}
       data-history={history || undefined}
       disabled={!action}
@@ -2157,13 +2170,13 @@ const ScheduleGridCell = memo(function ScheduleGridCell({
             </span>
           ) : null}
           {appointment?.status === "Cancelled" ? (
-            <span className="mt-0.5 line-clamp-2 text-[12px] text-red-700">
+            <span className="mt-0.5 block break-words text-[12px] text-red-700">
               {appointment.cancellationReason || "Reason not recorded"}
             </span>
           ) : null}
           {cancellationNote ? (
             <span
-              className="mt-0.5 line-clamp-2 text-[12px] text-red-700"
+              className="mt-0.5 block break-words text-[12px] text-red-700"
               title={cancellationNote}
             >
               {cancellationNote}
@@ -2180,7 +2193,7 @@ const ScheduleGridCell = memo(function ScheduleGridCell({
               ? "Blocked"
               : "Unavailable"}
           {slot.cancelledSummary ? (
-            <span className="mt-1 block line-clamp-2 text-[12px] text-red-700">
+            <span className="mt-1 block break-words text-[12px] text-red-700">
               {cancelledSlotNote(slot)}
             </span>
           ) : null}

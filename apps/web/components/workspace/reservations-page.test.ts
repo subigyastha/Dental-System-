@@ -233,3 +233,72 @@ test("phone schedule shows back-to-back free time as one row with time buttons",
     (globalThis as { React?: typeof import("react") }).React = previousReact;
   }
 });
+
+test("R6/R7: day grid rows grow to fit cards and a visit stays one block across another doctor's off-grid row", async () => {
+  const previousReact = (globalThis as { React?: typeof import("react") }).React;
+  (globalThis as { React?: typeof import("react") }).React = await import("react");
+  try {
+    const { ScheduleGridTable, MobileDayScheduleList } = await import("./reservations-page");
+    const { buildAppointmentView } = await import("./workspace-utils");
+    const iso = (time: string) => `2030-01-01T${time}:00+05:45`;
+    const booked = (time: string, end: string, appointmentId?: string) => ({
+      startTime: iso(time), endTime: iso(end), state: "BOOKED" as const, appointmentId,
+      ...(appointmentId ? { appointmentSummary: { customerName: `Client ${appointmentId}`, serviceName: "Consultation", status: "Confirmed" as const } } : {}),
+    });
+    const free = (time: string, end: string) => ({ startTime: iso(time), endTime: iso(end), state: "AVAILABLE" as const });
+    const provider = (id: string, slots: Array<ReturnType<typeof booked> | ReturnType<typeof free>>) => ({ providerId: id, providerName: id, providerColor: "#0f766e", specialty: "Dentist", slots });
+    // Doctor A: 30-min visit 08:00–08:30, plus a hidden (other location) visit 08:30–09:00.
+    // Doctor B: an off-grid visit at 08:07 adds a grid row inside Doctor A's visit.
+    const scheduleGrid: import("../../lib/domain").ProviderDayScheduleGrid = {
+      date: "2030-01-01", timezone: "Asia/Kathmandu",
+      providers: [
+        provider("doctor-a", [booked("08:00", "08:30", "visit-a"), booked("08:15", "08:30", "visit-a"), booked("08:30", "09:00"), booked("08:45", "09:00")]),
+        provider("doctor-b", [free("08:00", "08:15"), booked("08:07", "08:22", "visit-b"), booked("08:15", "08:22", "visit-b"), free("08:30", "08:45"), free("08:45", "09:00")]),
+      ],
+    };
+    const completed = { id: "visit-done", status: "Completed" as const, organizationId: "clinic-a", providerId: "doctor-b", customerId: "client-a", serviceIds: [], startsAtIso: iso("08:30"), durationMinutes: 30, bufferMinutes: 0, priority: "Normal" as const, chair: "", notes: "", communicationState: "Unconfirmed" as const, clientSummary: { id: "client-a", name: "Client done" } };
+    const appointmentById = new Map([[completed.id, buildAppointmentView(completed, [], [], [])]]);
+    const grid = renderToStaticMarkup(createElement(ScheduleGridTable, { appointmentById, scheduleGrid, onBookedSlotClick: () => undefined, onOpenBooking: () => undefined }));
+    assert.match(grid, /grid-template-rows:auto repeat\(5, minmax\(5rem, auto\)\)/, "rows have a minimum and grow");
+    assert.doesNotMatch(grid, /80px/);
+    assert.doesNotMatch(grid, /line-clamp/);
+    for (const id of ["visit-a", "visit-b", "visit-done"]) assert.equal((grid.match(new RegExp(`data-appointment-id="${id}"`, "g")) ?? []).length, 1, `${id} renders once`);
+    assert.match(grid, /data-appointment-id="visit-a"[^>]*style="grid-column:2;grid-row:2 \/ span 3/, "08:00, 08:07 and 08:15 rows");
+    assert.match(grid, /data-appointment-id="visit-done"[^>]*grid-row:5 \/ span 2/);
+    assert.equal((grid.match(/aria-label="Booked, Consultation|aria-label="Client, Booked/g) ?? []).length, 1, "the hidden visit is one block");
+    assert.match(grid, /aria-label="Client, Booked[^"]*"[^>]*style="grid-column:2;grid-row:5 \/ span 2/);
+
+    const phone = renderToStaticMarkup(createElement(MobileDayScheduleList, { appointmentById, scheduleGrid, onBookedSlotClick: () => undefined, onOpenBooking: () => undefined }));
+    for (const id of ["visit-a", "visit-b", "visit-done"]) assert.equal((phone.match(new RegExp(`data-appointment-id="${id}"`, "g")) ?? []).length, 1, `${id} once on phone`);
+    assert.equal((phone.match(/Occupied until/g) ?? []).length, 3, "visit-a, visit-b and the hidden visit, one card each");
+  } finally {
+    (globalThis as { React?: typeof import("react") }).React = previousReact;
+  }
+});
+
+test("R7: week lists each visit once, whatever its length or state", async () => {
+  const previousReact = (globalThis as { React?: typeof import("react") }).React;
+  (globalThis as { React?: typeof import("react") }).React = await import("react");
+  try {
+    const { WeekPanel } = await import("./reservations-page");
+    const { buildAppointmentView } = await import("./workspace-utils");
+    const record = (id: string, status: import("../../lib/domain").AppointmentStatus, durationMinutes: number) => buildAppointmentView({ id, status, organizationId: "clinic-a", providerId: "provider-a", customerId: "client-a", serviceIds: [], startsAtIso: "2030-01-01T08:00:00+05:45", durationMinutes, bufferMinutes: 0, priority: "Normal", chair: "", notes: "", communicationState: "Unconfirmed", clientSummary: { id: "client-a", name: `Client ${id}` } }, [], [], []);
+    const appointments = [record("long", "Confirmed", 60), record("cancelled", "Cancelled", 30), record("completed", "Completed", 45)];
+    const html = renderToStaticMarkup(createElement(WeekPanel, {
+      appointmentsByDate: new Map([["2030-01-01", appointments]]), isLoading: false, onBookedSlotClick: () => undefined,
+      onOpenBooking: () => undefined, onOpenDay: () => undefined, providerDetailsById: new Map(),
+      visibleProviders: [], weekDateKeys: ["2030-01-01"], weekSummaryByDate: new Map(),
+    }));
+    for (const id of ["long", "cancelled", "completed"]) assert.equal((html.match(new RegExp(`Client ${id}<`, "g")) ?? []).length, 1);
+    assert.match(html, /8:00 AM - 9:00 AM/, "a 60-min visit is one card with its full range");
+  } finally {
+    (globalThis as { React?: typeof import("react") }).React = previousReact;
+  }
+});
+
+test("A5: a day picked in Month becomes the chosen date for Day and Week", async () => {
+  const { selectMonthDay } = await import("./reservations-page");
+  const calls: string[] = [];
+  selectMonthDay("2030-03-14", (date) => calls.push(`details:${date}`), (date) => calls.push(`selected:${date}`));
+  assert.deepEqual(calls, ["details:2030-03-14", "selected:2030-03-14"]);
+});

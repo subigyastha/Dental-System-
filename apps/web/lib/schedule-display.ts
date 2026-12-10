@@ -118,7 +118,12 @@ export function replacementCancellationNote(
     : undefined;
 }
 
-/** Call separately for each provider. Only consecutive booked cells can merge. */
+/**
+ * Call separately for each provider. Consecutive booked cells of one visit merge into one block,
+ * even when the shared grid has extra rows from another provider's off-grid start, or the clinic
+ * grid steps by more than 15 minutes. Cells without an ID (details hidden by a location filter)
+ * merge only when they share the same occupied end, which separates back-to-back visits.
+ */
 export function groupScheduleSlots(
   slots: readonly ScheduleSlot[],
   slotStarts?: readonly string[],
@@ -145,17 +150,11 @@ export function groupScheduleSlots(
     const canMerge =
       group &&
       previous &&
-      slot.state === "BOOKED" &&
-      previous.state === "BOOKED" &&
-      Boolean(slot.appointmentId?.trim()) &&
-      slot.appointmentId === previous.appointmentId &&
-      startRow === group.startRow + group.rowSpan &&
-      Date.parse(slot.startTime) - Date.parse(previous.startTime) > 0 &&
-      Date.parse(slot.startTime) - Date.parse(previous.startTime) <=
-        intervalMinutes * 60_000;
+      startRow > group.startRow + group.rowSpan - 1 &&
+      isSameBookedVisit(previous, slot, intervalMinutes);
 
     if (canMerge) {
-      group.rowSpan += 1;
+      group.rowSpan = startRow - group.startRow + 1;
     } else {
       groups.push({ slot, startRow, rowSpan: 1 });
     }
@@ -163,4 +162,28 @@ export function groupScheduleSlots(
   }
 
   return groups;
+}
+
+function isSameBookedVisit(
+  previous: ScheduleSlot,
+  slot: ScheduleSlot,
+  intervalMinutes: number,
+) {
+  if (previous.state !== "BOOKED" || slot.state !== "BOOKED") return false;
+  const previousStart = Date.parse(previous.startTime);
+  const start = Date.parse(slot.startTime);
+  if (!(start > previousStart)) return false;
+  // The occupied end (visit end + buffer) must reach this cell, so a real gap still splits.
+  const previousEnd = Date.parse(previous.endTime);
+  const covered =
+    start - previousStart <= intervalMinutes * 60_000 ||
+    (Number.isFinite(previousEnd) && start < previousEnd);
+  if (!covered) return false;
+  const previousId = previous.appointmentId?.trim();
+  const id = slot.appointmentId?.trim();
+  if (previousId || id) return previousId === id;
+  return (
+    Number.isFinite(previousEnd) &&
+    previousEnd === Date.parse(slot.endTime)
+  );
 }

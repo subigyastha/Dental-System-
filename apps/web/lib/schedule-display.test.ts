@@ -59,8 +59,9 @@ test("provider grouping is independent even when appointment IDs match", () => {
   assert.equal(groupScheduleSlots([booked(15)]).length, 1);
 });
 
-test("missing provider cells and gaps in the whole grid split booked blocks", () => {
-  const slots = [booked(0), booked(30)];
+test("a real time gap splits booked blocks even when the IDs match", () => {
+  // The first cell's occupied end (09:15) does not reach the 09:30 cell.
+  const slots = [booked(0, "appointment-a", 15), booked(30, "appointment-a", 45)];
   assert.deepEqual(
     groupScheduleSlots(slots, [at(0), at(15), at(30)]).map((group) => [
       group.startRow,
@@ -108,11 +109,11 @@ test("booked cells without detail remain booked and preserve partial buffer occu
   assert.equal(groups[0].slot.endTime, at(37));
 });
 
-test("missing, empty, or whitespace appointment IDs never merge", () => {
+test("missing, empty, or whitespace appointment IDs never merge cells with different ends", () => {
   for (const appointmentId of [undefined, "", " "]) {
     const groups = groupScheduleSlots([
-      { ...booked(0), appointmentId },
-      { ...booked(15), appointmentId },
+      { ...booked(0, "x", 15), appointmentId },
+      { ...booked(15, "x", 30), appointmentId },
     ]);
     assert.deepEqual(
       groups.map((group) => group.rowSpan),
@@ -300,4 +301,62 @@ test("extra off-grid rows within a booked interval remain one appointment block"
     groupScheduleSlots([booked(0), booked(7), booked(15)])[0].rowSpan,
     3,
   );
+});
+
+test("R7: another provider's off-grid row inside a visit keeps it one block spanning every row", () => {
+  // Provider B has an 08:07 start, so the shared grid has a row this provider never sends.
+  const slots = [booked(0, "appointment-a", 30), booked(15, "appointment-a", 30)];
+  assert.deepEqual(
+    groupScheduleSlots(slots, [at(0), at(7), at(15), at(30)]).map((group) => [
+      group.startRow,
+      group.rowSpan,
+    ]),
+    [[0, 3]],
+  );
+  const timeline = buildDayTimeline(slots, [], "provider-a", "2030-01-01", [at(0), at(7), at(15), at(30)]);
+  assert.equal(timeline.records.length, 1);
+  assert.equal(timeline.records[0].group.rowSpan, 3);
+});
+
+test("R7: a clinic with a 30-minute grid keeps a 60-minute visit as one block", () => {
+  const groups = groupScheduleSlots([booked(0, "appointment-a", 60), booked(30, "appointment-a", 60)]);
+  assert.deepEqual(groups.map((group) => group.rowSpan), [2]);
+});
+
+test("R7: occupied cells hidden by a location filter merge only when they share one end", () => {
+  const hidden = (minutes: number, end: number): ScheduleSlot => ({
+    ...booked(minutes, "x", end),
+    appointmentId: undefined,
+    appointmentSummary: undefined,
+  });
+  assert.deepEqual(
+    groupScheduleSlots([hidden(0, 45), hidden(15, 45), hidden(30, 45)]).map((group) => group.rowSpan),
+    [3],
+  );
+  assert.deepEqual(
+    groupScheduleSlots([hidden(0, 15), hidden(15, 30)]).map((group) => group.rowSpan),
+    [1, 1],
+    "back-to-back hidden visits end at different times and stay apart",
+  );
+  assert.deepEqual(
+    groupScheduleSlots([hidden(0, 45), booked(15, "appointment-b", 45)]).map((group) => group.rowSpan),
+    [1, 1],
+    "a hidden cell never joins a visible appointment",
+  );
+});
+
+test("R7: history visits span every row they cover, including off-grid rows", () => {
+  const starts = [at(0), at(7), at(15), at(30), at(45)];
+  const slots: ScheduleSlot[] = [0, 15, 30, 45].map((minutes) => ({
+    startTime: at(minutes),
+    endTime: at(minutes + 15),
+    state: "AVAILABLE",
+  }));
+  for (const status of ["Completed", "Cancelled", "NoShow"] as const) {
+    const timeline = buildDayTimeline(slots, [{ ...visit("record-a", status), durationMinutes: 45 }], "provider-a", "2030-01-01", starts);
+    assert.deepEqual(
+      timeline.records.map((record) => [record.group.startRow, record.group.rowSpan]),
+      [[0, 4]],
+    );
+  }
 });
