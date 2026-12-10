@@ -450,9 +450,12 @@ export function AppointmentBookingModal({
           const fallbackDuration = requestedDurationMinutes;
           const fallbackBuffer = selectedService?.bufferMinutes ?? 0;
 
+          // Edits and reschedules can't move into the past (past visits use "Log past booking").
+          const nowMs = Date.now();
+          const futureSlots = response.slots.filter((slot) => new Date(slot.startsAtIso).getTime() > nowMs);
           setSlotState({
             isLoading: false,
-            slots: response.slots,
+            slots: futureSlots,
             durationMinutes: response.durationMinutes ?? fallbackDuration,
             bufferMinutes: response.bufferMinutes ?? fallbackBuffer,
           });
@@ -460,20 +463,20 @@ export function AppointmentBookingModal({
           if (
             mode !== "reschedule" &&
             initialAppointment?.startsAtIso &&
-            response.slots.some((slot) => slot.startsAtIso === initialAppointment.startsAtIso)
+            futureSlots.some((slot) => slot.startsAtIso === initialAppointment.startsAtIso)
           ) {
             setSelectedSlotIso(initialAppointment.startsAtIso);
             return;
           }
 
-          if (initialSlotIso && response.slots.some((slot) => slot.startsAtIso === initialSlotIso)) {
+          if (initialSlotIso && futureSlots.some((slot) => slot.startsAtIso === initialSlotIso)) {
             setSelectedSlotIso(initialSlotIso);
             return;
           }
 
           if (
             selectedSlotRef.current &&
-            !response.slots.some((slot) => slot.startsAtIso === selectedSlotRef.current)
+            !futureSlots.some((slot) => slot.startsAtIso === selectedSlotRef.current)
           ) {
             setSelectedSlotIso("");
             setSlotError("This slot is no longer available. Please choose another slot.");
