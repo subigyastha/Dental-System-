@@ -79,6 +79,19 @@ So this needs a small server addition. The normal booking path stays exactly as 
   - **Tenant rules:** clinic and location access rules apply as for normal booking.
   - **Billing and clinical:** a completed past visit can then get a payment, visit record and next follow-up like any completed visit.
 
+**Server contract (S6, built):**
+
+- **Free times:** `GET /v1/booking/availability` (unchanged query) adds `pastSlots: RankedBookingSlot[]`.
+  - Passed free times for that day, back to `PAST_BOOKING_LIMIT_DAYS = 30`, oldest first; each has `past: true`, `rankReason: "past"`, `recommended: false`.
+  - Times taken by any appointment except Cancelled or Rescheduled are left out.
+  - `recommended` / `later` are unchanged (each slot now has `past: false`). Past times never enter `availabilityVersion` and cannot be held.
+- **Log past appointment:** `POST /v1/booking/past-appointments`, header `Idempotency-Key` (16–100 chars), same auth as confirm.
+  - **Body:** `{ clientId, locationId, providerId, serviceId? | customProcedureName?, durationMinutes (15–1440, step 15, required), startsAtIso, outcome: "Completed" | "Cancelled" | "NoShow", reason? (required unless Completed, ≤500), notes? (≤2000) }`.
+  - **Response `data`:** `{ logId, appointment: { id, status, startsAtIso, endsAtIso, durationMinutes, bufferMinutes: 0, reason, loggedAfterTheFact: true, loggedAtIso, loggedByUserId }, client: { id, name, clientCode }, replayed }`.
+  - **Errors:** 400 `INVALID_PAST_APPOINTMENT` / `IDEMPOTENCY_KEY_INVALID`; 409 `PAST_TIME_REQUIRED` (future start), `PAST_LIMIT_EXCEEDED`, `SLOT_UNAVAILABLE` (Provider busy), `CLIENT_UNAVAILABLE`, `SERVICE_UNAVAILABLE`, `IDEMPOTENCY_KEY_REUSED`; 403 location or Provider not allowed.
+  - **Rules:** a start that has passed counts as past. Cancelled logs skip the overlap check (they never used the time). A cancellation reason is saved as `cancellationReason`; a no-show reason goes in the workflow note and audit, and the visit gets "Needs call" like a live no-show. The audit action is `logged_after_the_fact`.
+  - **Not yet:** schedule reads do not expose "logged later"; it is only in the audit log.
+
 **Screens:**
 
 1. **Time list:** past times show in a muted amber with a small "Past" label. They stay selectable.

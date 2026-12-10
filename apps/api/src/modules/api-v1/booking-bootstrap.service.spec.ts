@@ -367,6 +367,7 @@ test("booking bootstrap controller marks the authenticated response private and 
       getBootstrap: async (locationId: string) => ({ locationId }),
     } as never,
     {} as never,
+    {} as never,
   );
 
   const response = await controller.bootstrap(

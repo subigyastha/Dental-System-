@@ -1,7 +1,7 @@
 import { apiFetchJson } from "@/lib/api-client";
 import { isUncertainBookingWriteError } from "@/lib/booking-error";
 
-export type RankedSlotReason = "earliest" | "next_available" | "later";
+export type RankedSlotReason = "earliest" | "next_available" | "later" | "past";
 
 export type RankedBookingSlot = {
   slotId: string;
@@ -12,6 +12,8 @@ export type RankedBookingSlot = {
   rank: number;
   rankReason: RankedSlotReason;
   recommended: boolean;
+  /** True for a time that already passed; log it via POST /v1/booking/past-appointments, never hold it. */
+  past?: boolean;
 };
 
 export type RankedAvailability = {
@@ -26,6 +28,8 @@ export type RankedAvailability = {
   availabilityVersion: string;
   recommended: RankedBookingSlot[];
   later: RankedBookingSlot[];
+  /** Passed free times (today and up to 30 days back), oldest first. */
+  pastSlots?: RankedBookingSlot[];
 };
 
 export type BookingSlotHold = {
