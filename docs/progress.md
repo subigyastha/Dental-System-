@@ -1,29 +1,31 @@
 # Current progress
 
-Updated: 2026-12-10. Latest release [PR #9](https://github.com/subigyastha/Dental-System-/pull/9), e60f3c1. Local main and Render/Vercel production match e60f3c1. 
+Updated: 2026-12-20. Latest release [PR #9](https://github.com/subigyastha/Dental-System-/pull/9), e60f3c1 (production). Start with the [handoff](63-handoff.md): owner decisions, branches and next work.
 
 ## Current slice
 
-Core workflow focus: production narrows to booking → client → visit record → follow-up on mobile and desktop. Finance, inventory, archive and my schedule to be hidden via per-clinic module switches; requests need staff confirmation. Plan and build order: [workflow study](55-core-workflow-study.md). Automation: [channels](53-automation-reminders-study.md), [notification engine](54-notification-engine-plan.md). Design references: [canvas](https://claude.ai/artifact/TmKFWJey743tCuKPz1rufC) (v4 = current shell) and [UI requirements](56-ui-requirements-and-styles.md).
+UI improved in place on local branches (not pushed). Design: [58 design system](58-design-system.md), [61 forms](61-form-designs-and-flows.md). Rounds 1–3 are on `codex/ui-refresh`.
 
-Owner chose to improve the current UI in place ([audit](57-current-ui-audit.md), [design system](58-design-system.md), [UX study](59-ux-interaction-study.md)). Done on branch `codex/ui-refresh` (local, not pushed): 16px type, soft-blue selection with amber/red warnings, Soulful tables, 520px drawers, follow-up log as Answered/No answer with note and next date, Save and book, schedule fits both doctors. Round 2 ([plan 60](60-next-round-plan.md), merged from four parallel sessions): duration − / + only; edit and reschedule pick from free times; schedule rows grow and long visits show as one block; search on its own line, top-bar client search, follow-up Book button, phone bar with Follow-ups/Clients; server can list past free times and log past appointments (`POST /v1/booking/past-appointments`). Form designs and flows: [doc 61](61-form-designs-and-flows.md) and canvas "Forms round". Owner decisions: 60-day booking limit, same-day follow-ups (In 2 hours, 17:00), booking closes the open follow-up and the visit sets the next one ([plan §3b](60-next-round-plan.md)).
+**Wave 4 integration** (branch `claude/frontend-integration-328230`): merged W1 edit/reschedule (Form 2, Priority removed, "Move that one here"), W2 visit sheet at Complete (procedure, note, payment, follow-up, Undo), W3 Today screen and five-item nav, W4 staff setup (Doctor/Reception/Admin drawer, doctor hours, phone-only staff with a hidden `@no-email.invalid` address), and WhatsApp Stage A (pre-filled message, sent log, reply record).
 
-Round 3, merged into `codex/ui-refresh`: forms build (appointment details in `appointment-detail-drawer.tsx`: Complete → required next follow-up, 10 s Undo, Cancel/No-show → What next; past booking in amber with confirm, outcome and "Logged later"; time-first and client-first booking, upcoming-booking strip, 60-day limit; same-day follow-up presets; booking closes the open follow-up). Module switches (study 55 step 1): finance, inventory, archive, my_schedule, access_matrix, booking_requests, automation; API refuses switched-off modules (403 `MODULE_DISABLED`), web hides them; `/platform` Clinic modules panel.
+Fixes made while integrating:
+- WhatsApp branch was based on e60f3c1; its follow-up table changes were re-applied onto the new table. WhatsApp is an icon button in table rows, a full button on the status board and client pages; rows wrap on phones.
+- Phone (375px): clinic name no longer runs into the top-bar icons; the AD/BS toggle is narrower; bottom-bar labels are 13px and fit in full.
+- Appointment drawer footer (Complete, Cancel, No-show) now stays on screen on phones; it was pushed below the fold.
+- Note: an unlayered `button { font: inherit }` rule overrides Tailwind text sizes set on buttons. Put text sizes on an inner span.
 
-Round 3 browser walk passed (past booking, time-first booking, follow-up strip and auto-close, Complete with Undo). Fixed: edit/reschedule listed past times as available. W1 (branch `claude/booking-leftovers-49f841`): Form 2 edit/reschedule form, Priority removed, "Move that one here" wired; checks pass, browser walk pending. Open: schedule reads don't show "Logged later" yet; past empty slots on the Day grid.
-
-Earlier releases are described in docs [41](41-staff-directed-followups.md)–[52](52-mobile-schedule-scroll.md) and the [developer handbook](workflow-system-developer-handbook.html).
+Next: time-based booking UI ([plan 62](62-time-based-booking-plan.md) §3–4) once the backend contract (doc 64) is ready.
 
 ## Verified
 
-- [Release CI](https://github.com/subigyastha/Dental-System-/actions/runs/38935475067): 436 passed, zero failures/skips. PR #9 CI 441 passed.
-- Backend review (2026-11-15): 256 API tests passed, four skipped without disposable PostgreSQL. Open: stale schedule settings after in-flight invalidation; confirm last-visit regression and chart-version race. [Logs](../.codex-temp/).
-- Production migration 28 applied; hosting matched the merge SHA; public probes 200, protected endpoints 401. [Evidence](50-free-plan-performance-release.md).
+- Wave 4 checks (2026-12-20, [logs](../.codex-temp/w5/)): web typecheck, eslint, calendar 12, pwa 8, workspace-boundary 66, api-client 32, phase-two 111, extra tests 13 (duration-stepper, duration-choices, forms-round-edit, forms-round-visit); API typecheck, v1 197, auth 54; API and web builds pass. All zero failures.
+- Browser walk on the eye-test database at 1280 and 375px: Today and nav; booking without Priority; Complete visit sheet with Undo (payment saved once, follow-up set); Cancel with reason and "Call later"; staff setup with a phone-only doctor and hours; module switches (finance and access matrix hidden, then restored); WhatsApp drawer (not sent).
+- [Release CI](https://github.com/subigyastha/Dental-System-/actions/runs/38935475067): 436 passed. Production migration 28 applied ([evidence](50-free-plan-performance-release.md)).
 
 ## Remaining
 
-1. Signed-in production clinic acceptance and physical iOS/Android checks. Browser has no clinic session; no synthetic production bookings/payments were created.
-2. Render idle sleep still applies. Benchmark authenticated page latency and investigate remaining sequential database work; regions remain Singapore/Tokyo.
-3. Staff review historical recalls/clients without completed visits; optional method/client-feedback inputs, messaging, broadcasts, reviews and provider notifications.
+1. Not walked: No-show (shares the Cancel sheet), W1 edit/reschedule and "Move that one here", WhatsApp reply record.
+2. Small issues: a follow-up made by Cancel → Call later is titled "Check-in: …"; Today rows open only from their button; the booking success shows a raw date; the follow-up table is tight at 1280px.
+3. Signed-in production acceptance and physical iOS/Android checks; Render idle sleep.
 
-Local eye-test database workflow_eye_test_20261009 (PostgreSQL 5432); API 4102/web 3102 via `.codex-temp/eye-test-servers.cjs api|web` (API runs from `dist`: rebuild after API edits).
+Local eye-test database `workflow_eye_test_20261009`: main servers on 3102/4102 via `.codex-temp/eye-test-servers.cjs`; the API runs from `dist`, so rebuild after API edits.

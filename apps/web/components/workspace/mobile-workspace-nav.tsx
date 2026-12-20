@@ -49,16 +49,16 @@ export function MobileWorkspaceBottomNav({ active, canBook, onBook, onSchedule }
   return (
     <nav
       aria-label="Mobile workspace navigation"
-      className="fixed inset-x-0 bottom-0 z-20 border-t border-[var(--border)] bg-[var(--surface)]/96 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 backdrop-blur lg:hidden"
+      className="fixed inset-x-0 bottom-0 z-20 border-t border-[var(--border)] bg-[var(--surface)]/96 px-1 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 backdrop-blur lg:hidden"
     >
-      <div className={`grid gap-1 ${gridColumns[items.length] ?? "grid-cols-5"}`}>
+      <div className={`grid gap-0.5 ${gridColumns[items.length] ?? "grid-cols-5"}`}>
         {items.map((item) => {
           const Icon = item.icon;
           return (
             <button
               aria-current={item.active ? "page" : undefined}
               aria-label={item.primary ? "Book appointment" : undefined}
-              className={`flex min-h-11 min-w-0 flex-col items-center justify-center rounded-md px-1 py-2 text-xs font-medium ${
+              className={`flex min-h-11 min-w-0 flex-col items-center justify-center rounded-md px-0 py-2 font-medium ${
                 item.primary
                   ? "bg-[var(--color-primary)] text-white hover:bg-[var(--color-primary-hover)]"
                   : item.active
@@ -70,7 +70,7 @@ export function MobileWorkspaceBottomNav({ active, canBook, onBook, onSchedule }
               type="button"
             >
               <Icon aria-hidden="true" size={18} />
-              <span className="mt-1 max-w-full truncate">{item.label}</span>
+              <span className="mt-1 max-w-full truncate text-[13px] leading-4 tracking-[-0.01em]">{item.label}</span>
             </button>
           );
         })}

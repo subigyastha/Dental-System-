@@ -26,7 +26,7 @@ export function WhatsappButton({ context, onSaved, compact = false }: { context:
   if (!context.number) return compact ? null : <Button variant="secondary" disabled>WhatsApp: no mobile</Button>;
   return <>
     {compact
-      ? <Button className="h-10 w-10 shrink-0 px-0" variant="secondary" aria-label={"WhatsApp " + context.name} title="WhatsApp" onClick={() => setOpen(true)}><MessageCircle aria-hidden className="h-4 w-4" /></Button>
+      ? <Button className="h-10 w-10 shrink-0 px-0" variant="secondary" onClick={() => setOpen(true)}><MessageCircle aria-hidden className="h-4 w-4" /><span className="sr-only">WhatsApp {context.name}</span></Button>
       : <Button variant="secondary" onClick={() => setOpen(true)}>WhatsApp</Button>}
     {/* Portal: table cells style every descendant button full-width, which would stretch the drawer's controls. */}
     {open ? createPortal(<WhatsappDrawer context={context} onClose={() => setOpen(false)} onSaved={message => { setOpen(false); onSaved(message); }} />, document.body) : null}

@@ -289,7 +289,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
         <div className="flex min-w-0 flex-col">
           <header ref={headerRef} className="sticky top-[env(safe-area-inset-top)] z-20 border-b border-[var(--border)] bg-[var(--surface)]/95 backdrop-blur">
             <div className="flex min-h-14 items-center justify-between gap-3 px-4 py-2 lg:px-6">
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1 lg:flex-initial">
                 <h1 className="sr-only">{pageTitle}</h1>
                 <div className="truncate text-sm font-medium text-[var(--foreground)]">
                   {data.organization.name}
@@ -299,9 +299,9 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
                 ) : null}
               </div>
 
-              <div className="flex min-w-0 flex-1 items-center justify-end gap-1.5">
+              <div className="flex shrink-0 items-center justify-end gap-0.5 lg:min-w-0 lg:flex-1 lg:gap-1.5">
                 <GlobalClientSearch />
-                <CalendarModeToggle mode={calendarMode} onChange={setCalendarMode} />
+                <CalendarModeToggle className="[&>button]:px-2 lg:[&>button]:px-3" mode={calendarMode} onChange={setCalendarMode} />
                 <div className="relative lg:hidden">
                   <button
                     aria-expanded={activePopover === "notifications"}

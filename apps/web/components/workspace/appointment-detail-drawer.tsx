@@ -378,7 +378,7 @@ export function AppointmentDetailDrawer({
         <WhatNextFields value={whatNext} onChange={setWhatNext} disabled={busy} canBook={Boolean(onBookNext)} />
       </> : null}
 
-      <div className="mt-auto space-y-2">
+      <div className="sticky -bottom-5 z-10 -mx-5 mt-auto space-y-2 bg-[var(--surface)] px-5">
         {sendState === "waiting" && pending ? <div role="status" className="flex items-center justify-between gap-3 rounded-lg bg-slate-900 px-4 py-3 text-sm text-white">
           <span>Completed · {[paymentSummary(pending.sheet.payment), nextFollowupSummary(pending.choice)].filter(Boolean).join(" · ")}</span>
           <span className="flex items-center gap-3"><span className="tabular-nums text-white/70" aria-hidden="true">{remaining}s</span><button type="button" className="min-h-10 rounded-md px-3 font-semibold text-sky-200 underline" onClick={undo}>Undo</button></span>
@@ -394,7 +394,7 @@ export function AppointmentDetailDrawer({
         </div> : null}
         {paymentNote ? <p role="status" className="rounded-lg bg-[var(--surface-muted)] p-3 text-sm">{paymentNote}</p> : null}
         {error ? <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-[var(--danger)]">{error}</p> : null}
-        <div className="booking-footer sticky -bottom-5 -mx-5 flex flex-wrap items-center justify-end gap-2 border-t border-[var(--border)] bg-[var(--surface)] px-5 py-4">{footer}</div>
+        <div className="booking-footer -mx-5 flex flex-wrap items-center justify-end gap-2 border-t border-[var(--border)] bg-[var(--surface)] px-5 py-4">{footer}</div>
       </div>
     </div>
   </Drawer>;
