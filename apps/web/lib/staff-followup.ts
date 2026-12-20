@@ -16,7 +16,7 @@ export function contactAge(value: string | null, now = new Date()) {
   return days === 0 ? "Today" : days === 1 ? "Yesterday" : `${days} days ago`;
 }
 
-export const followupDateLabel = (value: string, dateOnly?: boolean | null) => new Intl.DateTimeFormat("en-NP", { timeZone: "Asia/Kathmandu", dateStyle: "medium", ...(dateOnly === true || (dateOnly !== false && clinicDateTime(new Date(value)).time === "00:00") ? {} : { timeStyle: "short" as const }) }).format(new Date(value));
+export const followupDateLabel = (value: string, dateOnly?: boolean | null) => new Intl.DateTimeFormat("en-NP", { timeZone: "Asia/Kathmandu", dateStyle: "medium", ...(dateOnly === true || (dateOnly !== false && clinicDateTime(new Date(value)).time === "00:00") ? {} : { timeStyle: "short" as const, hourCycle: "h23" as const }) }).format(new Date(value));
 
 /** Quick choices for the next follow-up date, in days from today (Nepal time). */
 export const FOLLOWUP_DATE_PRESETS = [

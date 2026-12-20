@@ -1,5 +1,6 @@
 "use client";
 
+import { appointmentStatusLabel } from "@/lib/appointment-workflow";
 import { bookedOutcome, closeOpenFollowup } from "@/lib/followup-close";
 import { BookingCheckStatus, DayStrip, TimeRangeFields, useBookingCheck } from "./booking-time-fields";
 import { bookButtonLabel, clinicDateKey, clinicIso, clinicMinutes, clinicTime, newOverlapsSince, type BookingCheck, type BookingCheckSuggestion } from "@/lib/booking-check";
@@ -628,8 +629,11 @@ export function AppointmentBookingModal({
     let savedCheck: BookingCheck | undefined;
     let savedId = initialAppointment.id;
     try {
-      if (isReschedule) {
-        const result = await rescheduleAppointment(initialAppointment.id, draft, rescheduleReason.trim());
+      if (isReschedule || procedureChanged) {
+        // The API changes a visit's procedure only through the governed reschedule command
+        // (PATCH refuses it); the visit keeps its history as a successor.
+        const reason = isReschedule ? rescheduleReason.trim() : "Procedure changed";
+        const result = await rescheduleAppointment(initialAppointment.id, draft, reason);
         savedCheck = result.check;
         savedId = result.successorAppointmentId;
       } else {
@@ -637,11 +641,11 @@ export function AppointmentBookingModal({
           const result = await adjustAppointmentTime(
             initialAppointment.id,
             { startsAtIso: changeStartIso, endsAtIso: changeEndIso, providerId: providerId !== initialAppointment.providerId ? providerId : undefined },
-            { quiet: procedureChanged || notesChanged },
+            { quiet: notesChanged },
           );
           savedCheck = result.check;
         }
-        if (procedureChanged || notesChanged) await updateAppointment(initialAppointment.id, draft);
+        if (notesChanged) await updateAppointment(initialAppointment.id, draft);
       }
     } catch (error) {
       const reason = error instanceof ApiRequestError ? error.reason : undefined;
@@ -1015,7 +1019,7 @@ export function AppointmentBookingModal({
                 {originalProcedure ? <p className="mt-0.5 text-sm text-[var(--text-muted)]">{originalProcedure}</p> : null}
               </div>
               <span className="rounded-full border border-[var(--border)] bg-white px-2.5 py-1 text-xs font-medium text-[var(--text-muted)]">
-                {original.status}
+                {appointmentStatusLabel(original.status)}
               </span>
             </div>
           </section>

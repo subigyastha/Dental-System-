@@ -117,17 +117,35 @@ export function withSessionRequest(_session: unknown, init?: RequestInit) {
   return init ?? {};
 }
 
-export async function apiFetch(path: string, init?: ApiRequestInit) {
-  const headers = new Headers(init?.headers);
-  if (isUnsafeRequest(path, init?.method)) {
-    headers.set("x-csrf-token", await ensureCsrfToken(init?.timeoutMs));
+/**
+ * True only for the CSRF guard's own refusal. The guard runs before any handler,
+ * so nothing was saved and one retry with a fresh token is safe.
+ */
+async function isCsrfRefusal(response: Response) {
+  if (response.status !== 401) return false;
+  try {
+    const body = (await response.clone().json()) as { message?: unknown };
+    return body.message === "Invalid CSRF token" || body.message === "Missing CSRF token";
+  } catch {
+    return false;
   }
+}
 
-  const response = await fetchWithDeadline(apiUrl(path), {
-    ...init,
-    headers,
-    credentials: "include",
-  });
+export async function apiFetch(path: string, init?: ApiRequestInit) {
+  const unsafe = isUnsafeRequest(path, init?.method);
+  const send = async () => {
+    const headers = new Headers(init?.headers);
+    if (unsafe) headers.set("x-csrf-token", await ensureCsrfToken(init?.timeoutMs));
+    return fetchWithDeadline(apiUrl(path), { ...init, headers, credentials: "include" });
+  };
+
+  let response = await send();
+  // One session has one CSRF token; another tab fetching a new one makes this
+  // tab's copy stale. Refetch it once. An expired session still fails at /auth/csrf.
+  if (unsafe && path !== "/auth/login" && (await isCsrfRefusal(response))) {
+    csrfToken = null;
+    response = await send();
+  }
 
   if (response.status === 401 && path !== "/auth/login") {
     csrfToken = null;
