@@ -1895,8 +1895,9 @@ export const ScheduleGridTable = memo(function ScheduleGridTable({
         ),
       ),
     ).sort((a, b) => Date.parse(a) - Date.parse(b));
+    // Cards sit at exact minutes, so off-grid starts (a 10:20 visit) need no row of their own.
     // Visits booked outside hours get extra 15-minute rows so they stay visible.
-    return extendRowsForVisits(grid, [...appointmentById.values()], scheduleGrid.providers.map((provider) => provider.providerId), scheduleGrid.date);
+    return extendRowsForVisits(alignRowsToGrid(grid), [...appointmentById.values()], scheduleGrid.providers.map((provider) => provider.providerId), scheduleGrid.date);
   }, [appointmentById, scheduleGrid.date, scheduleGrid.providers]);
   const layouts = useMemo(() => {
     return scheduleGrid.providers.map((provider) => {
@@ -2239,6 +2240,24 @@ function tappedMinuteIso(event: React.MouseEvent<HTMLElement>, rowStart: string,
   const end = nextRowStart ? Date.parse(nextRowStart) : start + 15 * 60_000;
   const minutes = Math.floor(((end - start) / 60_000) * fraction / 5) * 5;
   return new Date(start + minutes * 60_000).toISOString();
+}
+
+/**
+ * Keeps only rows on the grid's own step. The API adds a row for each off-grid visit start
+ * (10:20 on a 15-minute grid); with exact-minute cards that row only adds a stray line.
+ */
+export function alignRowsToGrid(rows: string[]) {
+  if (rows.length < 3) return rows;
+  const times = rows.map((row) => Date.parse(row));
+  const mode = (values: number[]) => {
+    const counts = new Map<number, number>();
+    for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1);
+    return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]?.[0];
+  };
+  const step = mode(times.slice(1).map((time, index) => time - times[index]).filter((gap) => gap > 0));
+  if (!step) return rows;
+  const phase = mode(times.map((time) => ((time % step) + step) % step));
+  return rows.filter((_, index) => ((times[index] % step) + step) % step === phase);
 }
 
 /** Adds 15-minute rows before/after the grid for visits booked outside hours. */

@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { MoreHorizontal, PencilLine, Phone } from "lucide-react";
 import { Button, StatusPill } from "@/components/ui";
 import { displayAppointmentStatus, getPrimaryAppointmentAction, isOpenAppointment } from "@/lib/appointment-workflow";
-import { clinicTime, overlapSummary, type BookingCheckSuggestion } from "@/lib/booking-check";
+import { clinicTime, overlapSummary, type AdjustTimeResult, type BookingCheckSuggestion } from "@/lib/booking-check";
 import { useBookingCheck } from "./booking-time-fields";
 import { createDelayedSend, UNDO_WINDOW_MS, type DelayedSendState } from "@/lib/delayed-send";
 import { clinicDateTime } from "@/lib/followup-work";
@@ -41,7 +41,7 @@ function newRequestId() {
  * Client card on top, fields below, every button in one sticky footer.
  */
 export function AppointmentDetailDrawer({
-  appointment,
+  appointment: givenAppointment,
   onBackgroundError,
   onBookNext,
   onClose,
@@ -79,6 +79,16 @@ export function AppointmentDetailDrawer({
   const [finance, setFinance] = useState<VisitFinance>({ status: "loading" });
   const [financeRevision, setFinanceRevision] = useState(0);
   const { adjustAppointmentTime, data, refreshOperationalData } = useWorkspaceApp();
+  // The page passes the visit as it was when tapped; after a one-tap fix show the saved time.
+  // A later change from the page (Edit, reload) wins: the fix applies only while the page still has the old time.
+  const givenTimeKey = `${givenAppointment.id}|${givenAppointment.providerId}|${givenAppointment.startsAtIso}|${givenAppointment.durationMinutes}`;
+  const [fixed, setFixed] = useState<{ basis: string; appointment: AdjustTimeResult["appointment"] } | null>(null);
+  const adjusted = fixed?.basis === givenTimeKey ? fixed.appointment : null;
+  const appointment = useMemo(() => {
+    if (!adjusted) return givenAppointment;
+    const provider = data.providers.find((item) => item.id === adjusted.providerId) ?? givenAppointment.provider;
+    return { ...givenAppointment, providerId: adjusted.providerId, provider, startsAtIso: adjusted.startsAtIso, durationMinutes: adjusted.durationMinutes };
+  }, [adjusted, data.providers, givenAppointment]);
   const [, setTick] = useState(0);
   const mounted = useRef(true);
   const whatNextRequestId = useRef(newRequestId());
@@ -200,8 +210,8 @@ export function AppointmentDetailDrawer({
   async function applyFix(suggestion: BookingCheckSuggestion) {
     setFixing(true); setError(null);
     try {
-      await adjustAppointmentTime(appointment.id, { startsAtIso: suggestion.startsAtIso, endsAtIso: suggestion.endsAtIso, providerId: suggestion.providerId });
-      visitCheck.refresh();
+      const result = await adjustAppointmentTime(appointment.id, { startsAtIso: suggestion.startsAtIso, endsAtIso: suggestion.endsAtIso, providerId: suggestion.providerId });
+      setFixed({ basis: givenTimeKey, appointment: result.appointment });
     } catch (cause) {
       setError(cause instanceof ApiRequestError && cause.reason === "PAST_TIME" ? "That time has passed. Use Edit to pick another." : requestErrorMessage(cause, "The time could not be changed."));
     } finally {
