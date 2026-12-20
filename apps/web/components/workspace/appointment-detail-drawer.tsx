@@ -9,23 +9,33 @@ import { createDelayedSend, UNDO_WINDOW_MS, type DelayedSendState } from "@/lib/
 import { clinicDateTime } from "@/lib/followup-work";
 import { completeNote, nextFollowupProblem, nextFollowupSummary, saveNextFollowup, saveWhatNext, whatNextProblem, type NextFollowupChoice, type WhatNextChoice } from "@/lib/next-followup";
 import { CANCEL_REASONS, NO_SHOW_REASONS } from "@/lib/past-booking";
-import { requestErrorMessage } from "@/lib/request-error";
+import { ApiRequestError } from "@/lib/api-client";
+import { loadFinanceWorkspace } from "@/lib/finance-api";
+import { isAbortedRequest, requestErrorMessage } from "@/lib/request-error";
+import { newPaymentKeys, paymentSummary, saveVisitPayment, saveVisitReport, suggestedFollowup, unsavedPartsLabel, visitSheetProblem, type VisitPaymentKeys, type VisitPaymentOutcome, type VisitSheet } from "@/lib/visit-record";
+import { useWorkspaceApp } from "./app-state";
 import { Drawer, textareaClassName } from "./elements";
 import { FollowupClientSuggestions } from "./followup-client-suggestions";
 import { VisitPaymentButton } from "./finance/visit-payment";
-import { Chips, NextFollowupFields, WhatNextFields, defaultVisitChoice } from "./next-followup-fields";
+import { Chips, NextFollowupFields, WhatNextFields } from "./next-followup-fields";
+import { OTHER_PROCEDURE, VisitSheetFields, type ProcedureOption, type VisitFinance } from "./visit-sheet-fields";
 import { buildAppointmentView, formatClockRange } from "./workspace-utils";
 
 type LifecycleStatus = "Confirmed" | "CheckedIn" | "InProgress" | "Completed" | "Cancelled" | "NoShow";
 type Mode = "details" | "complete" | "Cancelled" | "NoShow";
-type PendingComplete = { choice: NextFollowupChoice; requestId: string };
+type PendingComplete = { choice: NextFollowupChoice; sheet: VisitSheet; requestId: string; paidAtIso: string; paymentKeys: VisitPaymentKeys };
+type VisitPart = "record" | "payment" | "followup";
+type Unsaved = { parts: VisitPart[]; detail: string };
+
+const DRAFTED_NOTE = "Bill saved as a draft. An owner, admin or finance staff member issues it; then the payment is logged.";
 
 function newRequestId() {
   return typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `req-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
 /**
- * Appointment details, Complete → Next follow-up, Undo, Cancel / No-show → What next (doc 61 Form 3).
+ * Appointment details, Complete → visit sheet (procedure, note, payment, next follow-up; doc 55 §3),
+ * Undo, Cancel / No-show → What next (doc 61 Form 3).
  * Client card on top, fields below, every button in one sticky footer.
  */
 export function AppointmentDetailDrawer({
@@ -58,31 +68,92 @@ export function AppointmentDetailDrawer({
   const [reason, setReason] = useState("");
   const [whatNext, setWhatNext] = useState<WhatNextChoice | null>(null);
   const [sendState, setSendState] = useState<DelayedSendState>("idle");
-  const [followupError, setFollowupError] = useState<string | null>(null);
+  const [unsaved, setUnsaved] = useState<Unsaved | null>(null);
+  const [paymentNote, setPaymentNote] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
+  const [sheet, setSheet] = useState<VisitSheet | null>(null);
+  const [procedureKey, setProcedureKey] = useState("");
+  const [followupTouched, setFollowupTouched] = useState(false);
+  const [finance, setFinance] = useState<VisitFinance>({ status: "loading" });
+  const [financeRevision, setFinanceRevision] = useState(0);
+  const { data, refreshOperationalData } = useWorkspaceApp();
   const [, setTick] = useState(0);
   const mounted = useRef(true);
   const whatNextRequestId = useRef(newRequestId());
   const visitDateKey = clinicDateTime(new Date(appointment.startsAtIso)).date;
 
-  const props = useRef({ onStatusChange, onBookNext, onBackgroundError, appointment });
-  props.current = { onStatusChange, onBookNext, onBackgroundError, appointment };
+  const organizationId = data.organization.id;
+  const props = useRef({ onStatusChange, onBookNext, onBackgroundError, appointment, organizationId, refreshOperationalData });
+  props.current = { onStatusChange, onBookNext, onBackgroundError, appointment, organizationId, refreshOperationalData };
+
+  /** Procedure chips: the booked procedure first, then the clinic's short list. */
+  const procedureOptions = useMemo<ProcedureOption[]>(() => {
+    const options: ProcedureOption[] = [];
+    const booked = appointment.services;
+    if (booked.length > 1) options.push({ key: "booked", label: appointment.procedureLabel, serviceId: booked[0].id, category: booked[0].category });
+    for (const service of [...booked, ...data.services]) {
+      if (options.length >= 8) break;
+      if (options.some((option) => option.key === "svc:" + service.id)) continue;
+      options.push({ key: "svc:" + service.id, label: service.name, serviceId: service.id, category: service.category });
+    }
+    return options;
+  }, [appointment.procedureLabel, appointment.services, data.services]);
+  const bookedServiceId = appointment.serviceIds[0] ?? "";
+
+  const parts = useRef({ savePartsOf, reportParts });
+  parts.current = { savePartsOf, reportParts };
 
   const sender = useMemo(() => createDelayedSend<PendingComplete>({
     onChange: (state) => { if (mounted.current) setSendState(state); },
-    send: async ({ choice: next, requestId }) => {
+    send: async (payload) => {
       const current = props.current;
-      // Same request ids on retry: Complete is idempotent server-side, the follow-up uses requestId.
-      await current.onStatusChange("Completed", completeNote(next));
-      try {
-        await saveNextFollowup(next, { clientId: current.appointment.customerId, appointmentId: current.appointment.id, requestId });
-        if (mounted.current) setFollowupError(null);
-      } catch (cause) {
-        const message = "Visit completed; follow-up not saved. " + requestErrorMessage(cause, "Try again.");
-        if (mounted.current) setFollowupError(message); else current.onBackgroundError?.(message);
-      }
-      if (next.kind === "book") current.onBookNext?.();
+      // Same request ids on retry: Complete is idempotent server-side; the record is one row per visit,
+      // payment and follow-up reuse their idempotency keys.
+      await current.onStatusChange("Completed", completeNote(payload.choice));
+      const result = await parts.current.savePartsOf(payload, ["record", "payment", "followup"]);
+      parts.current.reportParts(result);
+      if (payload.choice.kind === "book") current.onBookNext?.();
     },
   }), []);
+
+  /** Saves the visit parts after the status; each failure is kept so Try again redoes only that part. */
+  async function savePartsOf(payload: PendingComplete, parts: VisitPart[]) {
+    const current = props.current;
+    const failed: Array<{ part: VisitPart; cause: unknown }> = [];
+    let outcome: VisitPaymentOutcome | null = null;
+    const ctx = { organizationId: current.organizationId, clientId: current.appointment.customerId, appointmentId: current.appointment.id, providerId: current.appointment.providerId };
+    if (parts.includes("record")) {
+      try { await saveVisitReport(payload.sheet, payload.choice, ctx); } catch (cause) { failed.push({ part: "record", cause }); }
+    }
+    if (parts.includes("payment")) {
+      try {
+        outcome = await saveVisitPayment(payload.sheet.payment ?? { kind: "skip" }, { clientId: ctx.clientId, appointmentId: ctx.appointmentId, description: payload.sheet.procedure, serviceId: payload.sheet.serviceId || undefined, paidAtIso: payload.paidAtIso, keys: payload.paymentKeys });
+      } catch (cause) { failed.push({ part: "payment", cause }); }
+    }
+    if (parts.includes("followup")) {
+      try { await saveNextFollowup(payload.choice, { clientId: ctx.clientId, appointmentId: ctx.appointmentId, requestId: payload.requestId }); } catch (cause) { failed.push({ part: "followup", cause }); }
+    }
+    if (!failed.some((item) => item.part === "record") && parts.includes("record")) {
+      // The client page's visit history reads the records from operational data.
+      void current.refreshOperationalData().catch(() => undefined);
+      window.dispatchEvent(new CustomEvent("clinicflow:client-changed", { detail: { clientId: ctx.clientId } }));
+    }
+    return { failed, outcome };
+  }
+
+  function reportParts({ failed, outcome }: Awaited<ReturnType<typeof savePartsOf>>) {
+    const current = props.current;
+    const next: Unsaved | null = failed.length ? {
+      parts: failed.map((item) => item.part),
+      detail: "Visit completed; " + unsavedPartsLabel(failed.map((item) => item.part)) + " not saved. " + requestErrorMessage(failed[0].cause, "Try again."),
+    } : null;
+    if (mounted.current) {
+      setUnsaved(next);
+      if (outcome === "drafted") setPaymentNote(DRAFTED_NOTE);
+    } else if (next) {
+      current.onBackgroundError?.(next.detail.replace("Visit completed;", `Visit completed for ${current.appointment.customer?.name ?? "client"};`) + " Open the visit to retry.");
+    }
+  }
 
   // Send now when the drawer closes, another appointment opens (remount) or the page is hidden.
   useEffect(() => {
@@ -122,23 +193,89 @@ export function AppointmentDetailDrawer({
     finally { setBusy(false); }
   }
 
+  // Billing for this visit: who may bill and whether the visit already has a bill.
+  useEffect(() => {
+    if (mode !== "complete") return;
+    const controller = new AbortController();
+    setFinance({ status: "loading" });
+    void loadFinanceWorkspace({ clientId: appointment.customerId, appointmentId: appointment.id, signal: controller.signal }).then((workspace) => {
+      if (controller.signal.aborted) return;
+      if (!workspace.capabilities.canCreateDraft) { setFinance({ status: "unavailable", message: "Payment is logged by reception." }); return; }
+      const invoice = workspace.invoices.find((row) => ["Draft", "Issued", "PartiallyPaid", "Paid"].includes(row.status));
+      setFinance({ status: "ready", canIssue: (invoice?.capabilities ?? workspace.capabilities).canIssue, invoice: invoice ? { invoiceNumber: invoice.invoiceNumber, balanceNpr: invoice.balanceNpr, status: invoice.status } : undefined });
+    }).catch((cause) => {
+      if (isAbortedRequest(cause)) return;
+      if (cause instanceof ApiRequestError && cause.status === 403) setFinance({ status: "unavailable", message: "Payment is logged by reception." });
+      else setFinance({ status: "unavailable", message: requestErrorMessage(cause, "Payment could not be loaded."), retry: () => setFinanceRevision((value) => value + 1) });
+    });
+    return () => controller.abort();
+  }, [mode, appointment.customerId, appointment.id, financeRevision]);
+
+  // Payment choice follows what billing allows: skipped when this person can't bill, "No charge" when already paid.
+  useEffect(() => {
+    setSheet((current) => {
+      if (!current) return current;
+      if (finance.status === "unavailable" && !finance.retry) return current.payment?.kind === "skip" ? current : { ...current, payment: { kind: "skip" } };
+      if (finance.status === "ready" && finance.invoice && !(Number(finance.invoice.balanceNpr) > 0)) return current.payment?.kind === "none" ? current : { ...current, payment: { kind: "none" } };
+      if (finance.status === "ready" && finance.invoice && !current.payment) return { ...current, payment: { kind: "paid", amountNpr: finance.invoice.balanceNpr, method: "Cash", reference: "" } };
+      if (finance.status === "ready" && current.payment?.kind === "skip") return { ...current, payment: null };
+      return current;
+    });
+  }, [finance]);
+
+  function optionFor(key: string) {
+    return procedureOptions.find((option) => option.key === key);
+  }
+
+  function pickProcedure(key: string) {
+    setProcedureKey(key);
+    setSheet((current) => {
+      if (!current) return current;
+      if (key === OTHER_PROCEDURE) return { ...current, serviceId: bookedServiceId || procedureOptions[0]?.serviceId || "", procedure: appointment.customProcedureName ?? "" };
+      const option = optionFor(key);
+      return option ? { ...current, serviceId: option.serviceId, procedure: option.label } : current;
+    });
+    if (!followupTouched && key !== OTHER_PROCEDURE) setChoice(suggestedFollowup(optionFor(key)?.category, visitDateKey));
+  }
+
   function startComplete() {
     setError(null);
-    setChoice((current) => current ?? defaultVisitChoice(visitDateKey));
+    if (!sheet) {
+      const custom = appointment.customProcedureName;
+      const key = custom ? OTHER_PROCEDURE : procedureOptions[0]?.key ?? OTHER_PROCEDURE;
+      const option = optionFor(key);
+      setProcedureKey(key);
+      setSheet({ serviceId: option?.serviceId ?? bookedServiceId, procedure: custom ?? option?.label ?? "", note: "", payment: null });
+      setChoice((current) => current ?? suggestedFollowup(option?.category ?? appointment.services[0]?.category, visitDateKey));
+    }
     setMode("complete");
   }
 
   function confirmComplete() {
-    const problem = nextFollowupProblem(choice);
+    if (!sheet || finance.status === "loading") { setError("Wait for the payment to load."); return; }
+    const problem = visitSheetProblem(sheet) ?? nextFollowupProblem(choice);
     if (problem || !choice) { setError(problem); return; }
-    setError(null);
-    sender.start({ choice, requestId: pending?.requestId ?? newRequestId() });
+    setError(null); setUnsaved(null); setPaymentNote(null);
+    const requestId = pending?.requestId ?? newRequestId();
+    const samePayment = pending && JSON.stringify(pending.sheet.payment) === JSON.stringify(sheet.payment);
+    sender.start({
+      choice, sheet, requestId,
+      paidAtIso: samePayment ? pending.paidAtIso : new Date().toISOString(),
+      paymentKeys: samePayment ? pending.paymentKeys : newPaymentKeys(newRequestId()),
+    });
     setMode("details");
   }
 
   function undo() {
     const previous = sender.payload;
-    if (sender.undo() && previous) { setChoice(previous.choice); setMode("complete"); }
+    if (sender.undo() && previous) { setChoice(previous.choice); setSheet(previous.sheet); setMode("complete"); }
+  }
+
+  async function retryUnsaved() {
+    if (!pending || !unsaved) return;
+    setRetrying(true);
+    try { reportParts(await savePartsOf(pending, unsaved.parts)); }
+    finally { if (mounted.current) setRetrying(false); }
   }
 
   async function confirmCancelOrNoShow(status: "Cancelled" | "NoShow") {
@@ -171,7 +308,7 @@ export function AppointmentDetailDrawer({
   if (mode === "complete") {
     footer = <>
       <Button variant="ghost" disabled={busy} onClick={() => { setError(null); setMode("details"); }}>Back</Button>
-      <Button onClick={confirmComplete}>Complete</Button>
+      <Button disabled={finance.status === "loading"} onClick={confirmComplete}>Complete</Button>
     </>;
   } else if (mode === "Cancelled" || mode === "NoShow") {
     footer = <>
@@ -227,7 +364,10 @@ export function AppointmentDetailDrawer({
         }} /> : null}
       </> : null}
 
-      {mode === "complete" ? <NextFollowupFields visitDateKey={visitDateKey} value={choice} onChange={setChoice} canBook={Boolean(onBookNext)} /> : null}
+      {mode === "complete" && sheet ? <>
+        <VisitSheetFields sheet={sheet} onChange={setSheet} procedureKey={procedureKey} onProcedure={pickProcedure} options={procedureOptions} finance={finance} />
+        <NextFollowupFields visitDateKey={visitDateKey} value={choice} onChange={(next) => { setFollowupTouched(true); setChoice(next); }} canBook={Boolean(onBookNext)} />
+      </> : null}
 
       {mode === "Cancelled" || mode === "NoShow" ? <>
         <div className="space-y-2">
@@ -240,7 +380,7 @@ export function AppointmentDetailDrawer({
 
       <div className="mt-auto space-y-2">
         {sendState === "waiting" && pending ? <div role="status" className="flex items-center justify-between gap-3 rounded-lg bg-slate-900 px-4 py-3 text-sm text-white">
-          <span>Completed · {nextFollowupSummary(pending.choice)}</span>
+          <span>Completed · {[paymentSummary(pending.sheet.payment), nextFollowupSummary(pending.choice)].filter(Boolean).join(" · ")}</span>
           <span className="flex items-center gap-3"><span className="tabular-nums text-white/70" aria-hidden="true">{remaining}s</span><button type="button" className="min-h-10 rounded-md px-3 font-semibold text-sky-200 underline" onClick={undo}>Undo</button></span>
         </div> : null}
         {sendState === "sending" ? <p role="status" className="text-sm text-[var(--text-muted)]">Saving…</p> : null}
@@ -248,13 +388,11 @@ export function AppointmentDetailDrawer({
           <span>Not completed yet. {requestErrorMessage(sender.error, "")}</span>
           <span className="flex gap-2"><Button variant="ghost" onClick={undo}>Change</Button><Button variant="secondary" onClick={() => void sender.flush()}>Try again</Button></span>
         </div> : null}
-        {followupError ? <div role="alert" className="flex items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
-          <span>{followupError}</span>
-          {pending ? <Button variant="secondary" onClick={async () => {
-            try { await saveNextFollowup(pending.choice, { clientId: appointment.customerId, appointmentId: appointment.id, requestId: pending.requestId }); setFollowupError(null); }
-            catch (cause) { setFollowupError("Visit completed; follow-up not saved. " + requestErrorMessage(cause, "Try again.")); }
-          }}>Try again</Button> : null}
+        {unsaved ? <div role="alert" className="flex items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
+          <span>{unsaved.detail}</span>
+          {pending ? <Button variant="secondary" loading={retrying} loadingLabel="Saving" onClick={() => void retryUnsaved()}>Try again</Button> : null}
         </div> : null}
+        {paymentNote ? <p role="status" className="rounded-lg bg-[var(--surface-muted)] p-3 text-sm">{paymentNote}</p> : null}
         {error ? <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-[var(--danger)]">{error}</p> : null}
         <div className="booking-footer sticky -bottom-5 -mx-5 flex flex-wrap items-center justify-end gap-2 border-t border-[var(--border)] bg-[var(--surface)] px-5 py-4">{footer}</div>
       </div>
