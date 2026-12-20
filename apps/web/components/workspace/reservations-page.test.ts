@@ -234,7 +234,7 @@ test("phone schedule shows back-to-back free time as one row with time buttons",
   }
 });
 
-test("R6/R7: day grid rows grow to fit cards and a visit stays one block across another doctor's off-grid row", async () => {
+test("R6/R7: day grid cards sit at exact minutes and a visit stays one block across another doctor's off-grid row", async () => {
   const previousReact = (globalThis as { React?: typeof import("react") }).React;
   (globalThis as { React?: typeof import("react") }).React = await import("react");
   try {
@@ -259,7 +259,8 @@ test("R6/R7: day grid rows grow to fit cards and a visit stays one block across 
     const completed = { id: "visit-done", status: "Completed" as const, organizationId: "clinic-a", providerId: "doctor-b", customerId: "client-a", serviceIds: [], startsAtIso: iso("08:30"), durationMinutes: 30, bufferMinutes: 0, priority: "Normal" as const, chair: "", notes: "", communicationState: "Unconfirmed" as const, clientSummary: { id: "client-a", name: "Client done" } };
     const appointmentById = new Map([[completed.id, buildAppointmentView(completed, [], [], [])]]);
     const grid = renderToStaticMarkup(createElement(ScheduleGridTable, { appointmentById, scheduleGrid, onBookedSlotClick: () => undefined, onOpenBooking: () => undefined }));
-    assert.match(grid, /grid-template-rows:auto repeat\(5, minmax\(5rem, auto\)\)/, "rows have a minimum and grow");
+    // Time-based booking (doc 62 §4): fixed rows, cards sized and placed at their exact minutes.
+    assert.match(grid, /grid-template-rows:auto repeat\(5, 5rem\)/, "fixed row height for exact-minute cards");
     assert.doesNotMatch(grid, /80px/);
     assert.doesNotMatch(grid, /line-clamp/);
     for (const id of ["visit-a", "visit-b", "visit-done"]) assert.equal((grid.match(new RegExp(`data-appointment-id="${id}"`, "g")) ?? []).length, 1, `${id} renders once`);

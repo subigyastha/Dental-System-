@@ -1793,10 +1793,18 @@ type TimelineVisit = {
   session?: { visitSummary: string | null; clinicalNotes: string | null; followUpDate: Date | null } | null;
 };
 
+/** Staff see Booked → Confirmed → Completed; old check-in/in-progress rows read as Confirmed. */
+export function visitStatusLabel(status: string) {
+  if (status === "Scheduled") return "Booked";
+  if (status === "CheckedIn" || status === "InProgress") return "Confirmed";
+  if (status === "NoShow") return "No-show";
+  return status;
+}
+
 /** Visit history row: the visit record's procedure wins over the booked one (doc 55 §3). */
 export function visitTimelineTitle(item: TimelineVisit) {
   const procedure = item.session?.visitSummary?.trim() || item.customProcedureName;
-  return `${item.status} appointment${procedure ? " · " + procedure : ""}`;
+  return `${visitStatusLabel(item.status)} appointment${procedure ? " · " + procedure : ""}`;
 }
 
 export function visitTimelineDetail(item: TimelineVisit) {

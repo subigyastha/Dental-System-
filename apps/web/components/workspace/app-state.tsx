@@ -46,9 +46,14 @@ import type {
   StaffMember,
 } from "@/lib/domain";
 
+import { adjustAppointmentTime as adjustAppointmentTimeRequest, type AdjustTimeResult, type BookingCheck } from "@/lib/booking-check";
+
 type ToastState = {
   id: number;
   message: string;
+  /** Heads-up toasts (doc 62 §4) are amber, stay longer and can open the visit to adjust it. */
+  tone?: "warning";
+  action?: { label: string; appointmentId: string };
 } | null;
 
 type V1Envelope<T> = {
@@ -134,6 +139,8 @@ export type AppointmentDraft = {
   serviceIds: string[];
   customProcedureName?: string;
   startsAtIso: string;
+  /** Time-based booking (doc 64 §5.3): the chosen end; the server checks it equals start + length. */
+  endsAtIso?: string;
   durationMinutes: number;
   bufferMinutes: number;
   priority: "Low" | "Normal" | "High" | "Urgent";
@@ -250,6 +257,7 @@ type WorkspaceContextValue = {
   isAuthenticating: boolean;
   toast: ToastState;
   clearToast: () => void;
+  showHeadsUp: (message: string, action?: { label: string; appointmentId: string }) => void;
   isLoggingOut: boolean;
   logoutError: string | null;
   clearLogoutError: () => void;
@@ -268,7 +276,9 @@ type WorkspaceContextValue = {
   }) => void;
   createAppointment: (draft: AppointmentDraft) => Promise<void>;
   updateAppointment: (appointmentId: string, draft: AppointmentDraft) => Promise<void>;
-  rescheduleAppointment: (appointmentId: string, draft: AppointmentDraft, reason: string) => Promise<void>;
+  rescheduleAppointment: (appointmentId: string, draft: AppointmentDraft, reason: string) => Promise<{ check?: BookingCheck; successorAppointmentId: string }>;
+  /** In-place time change or one-tap fix (doc 64 §5.3); returns the saved check. */
+  adjustAppointmentTime: (appointmentId: string, body: { startsAtIso: string; endsAtIso: string; providerId?: string }, options?: { quiet?: boolean }) => Promise<AdjustTimeResult>;
   deleteAppointment: (appointmentId: string) => Promise<void>;
   updateAppointmentStatus: (
     appointmentId: string,
@@ -426,6 +436,10 @@ export function WorkspaceProvider({
 
   const clearToast = useCallback(() => {
     setToast(null);
+  }, []);
+
+  const showHeadsUp = useCallback((message: string, action?: { label: string; appointmentId: string }) => {
+    setToast({ id: Date.now(), message, tone: "warning", action });
   }, []);
 
   const invalidatePlanningCaches = useCallback((params?: {
@@ -667,6 +681,7 @@ export function WorkspaceProvider({
       isAuthenticating,
       toast,
       clearToast,
+      showHeadsUp,
       isLoggingOut,
       logoutError,
       clearLogoutError,
@@ -757,7 +772,7 @@ export function WorkspaceProvider({
       rescheduleAppointment: async (appointmentId, draft, reason) => {
         const token = requireToken();
         const previous = data.appointments.find((appointment) => appointment.id === appointmentId);
-        const response = await apiFetchJson<{ originalAppointmentId: string; successorAppointmentId: string }>(
+        const response = await apiFetchJson<{ originalAppointmentId: string; successorAppointmentId: string; check?: BookingCheck }>(
           `/appointments/${appointmentId}/reschedule`,
           withAuthHeaders(token, {
             method: "POST",
@@ -776,6 +791,23 @@ export function WorkspaceProvider({
           dateKeys: [previous?.startsAtIso.slice(0, 10), draft.startsAtIso.slice(0, 10)].filter((value): value is string => Boolean(value)),
         });
         notify("Appointment rescheduled; the original remains in history");
+        return { check: response.check, successorAppointmentId: response.successorAppointmentId };
+      },
+      adjustAppointmentTime: async (appointmentId, body, options) => {
+        const token = requireToken();
+        const previous = data.appointments.find((appointment) => appointment.id === appointmentId);
+        const result = await adjustAppointmentTimeRequest(appointmentId, body);
+        const appointment = await fetchAppointmentById(appointmentId, token);
+        mergeAppointmentIntoData(appointment);
+        invalidatePlanningCaches({
+          providerIds: [previous?.providerId, result.appointment.providerId].filter((value): value is string => Boolean(value)),
+          dateKeys: [previous?.startsAtIso.slice(0, 10), result.appointment.startsAtIso.slice(0, 10)].filter((value): value is string => Boolean(value)),
+        });
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("clinicflow:booking-completed", { detail: { appointmentId, providerId: result.appointment.providerId, dateKey: result.appointment.startsAtIso.slice(0, 10) } }));
+        }
+        if (!options?.quiet) notify("Time changed");
+        return result;
       },
       deleteAppointment: async (appointmentId) => {
         const token = requireToken();
@@ -1381,6 +1413,7 @@ export function WorkspaceProvider({
       bookingBootstrapLoader,
       calendarMode,
       clearToast,
+      showHeadsUp,
       data,
       initialWorkspaceBootstrap,
       daySummaryCache,

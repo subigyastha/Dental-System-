@@ -1,5 +1,6 @@
 "use client";
 
+import { ClockInput } from "@/components/workspace/clock-input";
 import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 
 import { Button } from "@/components/ui";
@@ -165,9 +166,9 @@ function HoursRow({ onChange, row }: { onChange: (change: Partial<WeekRow>) => v
         </span>
       ) : row.on ? (
         <span className="flex flex-1 items-center gap-2">
-          <input aria-label={`${day} start`} className={inputClassName + " w-auto flex-1"} onChange={(event) => onChange({ start: event.target.value })} type="time" value={row.start} />
+          <ClockInput aria-label={`${day} start`} className={inputClassName + " w-auto flex-1"} onChange={(event) => onChange({ start: event.target.value })} value={row.start} />
           <span aria-hidden="true" className="text-[var(--text-muted)]">–</span>
-          <input aria-label={`${day} end`} className={inputClassName + " w-auto flex-1"} onChange={(event) => onChange({ end: event.target.value })} type="time" value={row.end} />
+          <ClockInput aria-label={`${day} end`} className={inputClassName + " w-auto flex-1"} onChange={(event) => onChange({ end: event.target.value })} value={row.end} />
         </span>
       ) : <span className="text-sm text-[var(--text-muted)]">Off</span>}
     </div>

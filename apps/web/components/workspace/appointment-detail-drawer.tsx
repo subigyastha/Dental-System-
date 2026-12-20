@@ -4,7 +4,9 @@ import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { MoreHorizontal, PencilLine, Phone } from "lucide-react";
 import { Button, StatusPill } from "@/components/ui";
-import { getPrimaryAppointmentAction } from "@/lib/appointment-workflow";
+import { displayAppointmentStatus, getPrimaryAppointmentAction, isOpenAppointment } from "@/lib/appointment-workflow";
+import { clinicTime, overlapSummary, type BookingCheckSuggestion } from "@/lib/booking-check";
+import { useBookingCheck } from "./booking-time-fields";
 import { createDelayedSend, UNDO_WINDOW_MS, type DelayedSendState } from "@/lib/delayed-send";
 import { clinicDateTime } from "@/lib/followup-work";
 import { completeNote, nextFollowupProblem, nextFollowupSummary, saveNextFollowup, saveWhatNext, whatNextProblem, type NextFollowupChoice, type WhatNextChoice } from "@/lib/next-followup";
@@ -21,7 +23,7 @@ import { Chips, NextFollowupFields, WhatNextFields } from "./next-followup-field
 import { OTHER_PROCEDURE, VisitSheetFields, type ProcedureOption, type VisitFinance } from "./visit-sheet-fields";
 import { buildAppointmentView, formatClockRange } from "./workspace-utils";
 
-type LifecycleStatus = "Confirmed" | "CheckedIn" | "InProgress" | "Completed" | "Cancelled" | "NoShow";
+type LifecycleStatus = "Confirmed" | "Completed" | "Cancelled" | "NoShow";
 type Mode = "details" | "complete" | "Cancelled" | "NoShow";
 type PendingComplete = { choice: NextFollowupChoice; sheet: VisitSheet; requestId: string; paidAtIso: string; paymentKeys: VisitPaymentKeys };
 type VisitPart = "record" | "payment" | "followup";
@@ -76,7 +78,7 @@ export function AppointmentDetailDrawer({
   const [followupTouched, setFollowupTouched] = useState(false);
   const [finance, setFinance] = useState<VisitFinance>({ status: "loading" });
   const [financeRevision, setFinanceRevision] = useState(0);
-  const { data, refreshOperationalData } = useWorkspaceApp();
+  const { adjustAppointmentTime, data, refreshOperationalData } = useWorkspaceApp();
   const [, setTick] = useState(0);
   const mounted = useRef(true);
   const whatNextRequestId = useRef(newRequestId());
@@ -183,7 +185,29 @@ export function AppointmentDetailDrawer({
   const pending = sender.payload;
   const shownStatus = sendState === "waiting" || sendState === "sending" || sendState === "sent" ? "Completed" : appointment.status;
   const nextAction = getPrimaryAppointmentAction(shownStatus);
-  const beforeCheckIn = ["Scheduled", "Confirmed"].includes(shownStatus);
+  const isOpen = isOpenAppointment(shownStatus);
+  const isBooked = displayAppointmentStatus(shownStatus) === "Scheduled";
+  // Overlaps stay visible after saving (doc 62 §4): the drawer re-checks this visit's own time.
+  const appointmentEndIso = new Date(new Date(appointment.startsAtIso).getTime() + appointment.durationMinutes * 60_000).toISOString();
+  const appointmentLocationId = (appointment as { locationId?: string | null }).locationId ?? data.locations[0]?.id;
+  const visitCheck = useBookingCheck(
+    mode === "details" && isOpen && appointmentLocationId
+      ? { locationId: appointmentLocationId, providerId: appointment.providerId, startsAtIso: appointment.startsAtIso, endsAtIso: appointmentEndIso, clientId: appointment.customerId, excludeAppointmentId: appointment.id, include: ["suggestions"] }
+      : null,
+    0,
+  );
+  const [fixing, setFixing] = useState(false);
+  async function applyFix(suggestion: BookingCheckSuggestion) {
+    setFixing(true); setError(null);
+    try {
+      await adjustAppointmentTime(appointment.id, { startsAtIso: suggestion.startsAtIso, endsAtIso: suggestion.endsAtIso, providerId: suggestion.providerId });
+      visitCheck.refresh();
+    } catch (cause) {
+      setError(cause instanceof ApiRequestError && cause.reason === "PAST_TIME" ? "That time has passed. Use Edit to pick another." : requestErrorMessage(cause, "The time could not be changed."));
+    } finally {
+      setFixing(false);
+    }
+  }
   const clientName = appointment.customer?.name ?? "Unknown client";
   const phone = appointment.customer?.phone;
 
@@ -320,14 +344,15 @@ export function AppointmentDetailDrawer({
       <div className="relative mr-auto">
         <button type="button" className="inline-flex h-10 items-center gap-2 rounded-md px-3 text-sm font-medium text-[var(--text-muted)] hover:bg-[var(--surface-muted)] disabled:opacity-60" aria-expanded={moreOpen} aria-haspopup="menu" disabled={busy || sendState === "waiting"} onClick={() => setMoreOpen((open) => !open)}><MoreHorizontal size={16} aria-hidden="true" />More</button>
         {moreOpen ? <div role="menu" className="absolute bottom-full left-0 z-10 mb-2 w-52 overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)] shadow-lg">
-          {beforeCheckIn ? <MenuItem onClick={() => { setMoreOpen(false); onReschedule(); }}>Reschedule</MenuItem> : null}
-          {beforeCheckIn ? <MenuItem danger onClick={() => { setMoreOpen(false); setReason(""); setWhatNext(null); setMode("Cancelled"); }}>Cancel appointment</MenuItem> : null}
-          {beforeCheckIn ? <MenuItem danger onClick={() => { setMoreOpen(false); setReason(""); setWhatNext(null); setMode("NoShow"); }}>Mark no-show</MenuItem> : null}
+          {isOpen ? <MenuItem onClick={() => { setMoreOpen(false); onReschedule(); }}>Reschedule</MenuItem> : null}
+          {isOpen ? <MenuItem danger onClick={() => { setMoreOpen(false); setReason(""); setWhatNext(null); setMode("Cancelled"); }}>Cancel appointment</MenuItem> : null}
+          {isOpen ? <MenuItem danger onClick={() => { setMoreOpen(false); setReason(""); setWhatNext(null); setMode("NoShow"); }}>Mark no-show</MenuItem> : null}
           <MenuItem onClick={() => { setMoreOpen(false); setArchiveOpen(true); }}>Archive</MenuItem>
         </div> : null}
       </div>
       <Button variant="secondary" disabled={busy || sendState === "waiting"} onClick={onEdit}><PencilLine size={16} aria-hidden="true" />Edit</Button>
-      {nextAction ? <Button loading={busy} loadingLabel="Updating appointment" onClick={() => nextAction.status === "Completed" ? startComplete() : void runStatus(nextAction.status)}>{nextAction.status === "Completed" ? "Complete" : nextAction.label}</Button> : null}
+      {isBooked ? <Button variant="secondary" loading={busy} loadingLabel="Confirming appointment" disabled={sendState === "waiting"} onClick={() => void runStatus("Confirmed")}>Confirm</Button> : null}
+      {nextAction ? <Button disabled={busy || sendState === "waiting"} onClick={startComplete}>Complete</Button> : null}
     </>;
   }
 
@@ -351,6 +376,20 @@ export function AppointmentDetailDrawer({
           <Detail label="Procedure">{appointment.procedureLabel} · {appointment.durationMinutes} min</Detail>
           <Detail label="Contact">{appointment.communicationState}</Detail>
         </dl>
+        {visitCheck.check && visitCheck.check.overlaps.length ? (
+          <section aria-label="Overlaps" className="space-y-2 rounded-lg border border-orange-300 bg-orange-50 p-3 text-sm text-orange-950">
+            {visitCheck.check.overlaps.map((overlap) => <p className="font-medium" key={overlap.appointmentId}>{overlapSummary(overlap)}</p>)}
+            <div className="flex flex-wrap gap-2">
+              {(visitCheck.check.suggestions ?? []).map((suggestion) => (
+                <button className="min-h-10 rounded-lg border border-[var(--border)] bg-white px-3 text-sm font-medium text-[var(--foreground)] hover:border-[var(--accent)] disabled:opacity-50" disabled={fixing || busy} key={`${suggestion.kind}-${suggestion.providerId ?? ""}-${suggestion.startsAtIso}`} onClick={() => void applyFix(suggestion)} type="button">
+                  {suggestion.kind === "other_provider" && suggestion.providerId ? `Move to ${data.providers.find((provider) => provider.id === suggestion.providerId)?.name ?? "another doctor"} ${clinicTime(suggestion.startsAtIso)}` : suggestion.label}
+                </button>
+              ))}
+              <Button variant="secondary" disabled={fixing || busy} onClick={onEdit}>Adjust time</Button>
+            </div>
+            {fixing ? <p role="status">Changing the time…</p> : null}
+          </section>
+        ) : null}
         {appointment.status === "Cancelled" ? <p className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">Cancelled: {appointment.cancellationReason || "Reason not recorded"}</p> : null}
         {appointment.notes ? <section><h3 className="text-sm font-semibold">Notes</h3><p className="mt-1 whitespace-pre-wrap text-sm text-[var(--text-muted)]">{appointment.notes}</p></section> : null}
         <section className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border)] pt-4">

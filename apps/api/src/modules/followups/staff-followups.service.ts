@@ -99,8 +99,8 @@ export class StaffFollowupsService {
       } else if (dto.action === "schedule" || due) {
         const created = await tx.followUpTask.create({ data: { organizationId: actor.organizationId, customerId, appointmentId: visit?.id ?? null,
           ownerId: visit?.providerId ?? null, type: visit ? "TreatmentContinuation" : "Reminder", status: "Open", priority: "Normal", dueAt: due!, dateOnly: dto.dateOnly ?? false,
-          summary: visit ? `Check-in: ${visit.customProcedureName || visit.services.map(item => item.service.name).join(", ") || "completed visit"}` : "Client check-in",
-          nextAction: payload.reason || "Check in with the client." } }); taskId = created.id;
+          summary: followupSummary(payload.reason, visit ? visit.customProcedureName || visit.services.map(item => item.service.name).join(", ") : null),
+          nextAction: payload.reason || "Contact the client." } }); taskId = created.id;
       }
       const contact = dto.action === "log" ? await tx.communicationLog.create({ data: {
         organizationId: actor.organizationId, customerId, appointmentId: contactAppointmentId, followUpTaskId: taskId,
@@ -283,4 +283,10 @@ export class StaffFollowupsService {
       clinic: { name: clinic?.name ?? "", phone: clinic?.phone ?? null },
       page: { hasMore: clients.length > 25, nextCursor: clients.length > 25 ? page.at(-1)!.id : null } };
   }
+}
+
+/** "Call to rebook · Check-up": the staff reason first, then the visit's procedure (never "Check-in"). */
+export function followupSummary(reason: string | null | undefined, procedure: string | null | undefined) {
+  const title = reason?.trim() || "Follow-up";
+  return procedure?.trim() ? `${title} · ${procedure.trim()}` : title;
 }

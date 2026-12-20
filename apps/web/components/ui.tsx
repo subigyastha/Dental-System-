@@ -2,6 +2,7 @@ import { clsx } from "clsx";
 import type { ReactNode } from "react";
 
 import type { AppointmentStatus, Priority } from "@/lib/domain";
+import { appointmentStatusLabel, displayAppointmentStatus } from "@/lib/appointment-workflow";
 import { KoiButtonLoader } from "@/components/koi-loader";
 
 export function Button({
@@ -99,12 +100,12 @@ export function StatusPill({ status }: { status: AppointmentStatus }) {
     NoShow: "bg-[var(--danger-soft)] text-[var(--danger)]",
     Rescheduled: "bg-[var(--secondary-surface)] text-[var(--secondary-text)]",
     FollowUpRequired: "bg-[var(--danger-soft)] text-[var(--danger)]",
-  }[status];
+  }[displayAppointmentStatus(status)];
 
   return (
     <span className={clsx("inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-semibold", tone)}>
       <span aria-hidden="true" className="size-1.5 rounded-full bg-current" />
-      {status.replace(/([A-Z])/g, " $1").trim()}
+      {appointmentStatusLabel(status)}
     </span>
   );
 }

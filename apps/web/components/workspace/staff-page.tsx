@@ -1,5 +1,6 @@
 "use client";
 
+import { ClockInput } from "@/components/workspace/clock-input";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Plus } from "lucide-react";
 
@@ -526,7 +527,7 @@ function ScheduleModal({
                     </option>
                   ))}
                 </select>
-                <input
+                <ClockInput
                   className={inputClassName}
                   onChange={(event) =>
                     setAvailability((current) =>
@@ -535,10 +536,10 @@ function ScheduleModal({
                       ),
                     )
                   }
-                  type="time"
+                 
                   value={entry.startsAtLocal}
                 />
-                <input
+                <ClockInput
                   className={inputClassName}
                   onChange={(event) =>
                     setAvailability((current) =>
@@ -547,7 +548,7 @@ function ScheduleModal({
                       ),
                     )
                   }
-                  type="time"
+                 
                   value={entry.endsAtLocal}
                 />
                 <input
@@ -627,7 +628,7 @@ function ScheduleModal({
                   </option>
                 ))}
               </select>
-              <input
+              <ClockInput
                 className={inputClassName}
                 onChange={(event) =>
                   setRecurringBlocks((current) =>
@@ -636,10 +637,10 @@ function ScheduleModal({
                     ),
                   )
                 }
-                type="time"
+               
                 value={entry.startsAtLocal}
               />
-              <input
+              <ClockInput
                 className={inputClassName}
                 onChange={(event) =>
                   setRecurringBlocks((current) =>
@@ -648,7 +649,7 @@ function ScheduleModal({
                     ),
                   )
                 }
-                type="time"
+               
                 value={entry.endsAtLocal}
               />
               <input
@@ -769,7 +770,7 @@ function BlockedTimeEditor({
         />
         <div className="text-xs text-[var(--text-muted)]">{formatDualDate(adDate, calendarMode, "short")}</div>
       </div>
-      <input
+      <ClockInput
         className={inputClassName}
         onChange={(event) =>
           onChange({
@@ -777,10 +778,10 @@ function BlockedTimeEditor({
             startsAtIso: buildBlockedTimeIso(adDate, event.target.value),
           })
         }
-        type="time"
+       
         value={startTime}
       />
-      <input
+      <ClockInput
         className={inputClassName}
         onChange={(event) =>
           onChange({
@@ -788,7 +789,7 @@ function BlockedTimeEditor({
             endsAtIso: buildBlockedTimeIso(adDate, event.target.value),
           })
         }
-        type="time"
+       
         value={endTime}
       />
       <input

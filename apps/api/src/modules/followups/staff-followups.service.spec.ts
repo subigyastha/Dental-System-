@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from "@nestjs/common";
-import { StaffFollowupsService } from "./staff-followups.service";
+import { StaffFollowupsService, followupSummary } from "./staff-followups.service";
 import { type StaffFollowupDto } from "./staff-followup.dto";
 
 const actor = { id: "staff", organizationId: "clinic", role: "Receptionist", effectiveRoles: ["Receptionist"] };
@@ -136,4 +136,10 @@ test("client suggestions are bounded, active, tenant/location scoped reads and e
   assert.equal(args.take, 26); assert.equal(args.where.organizationId, "clinic"); assert.equal(args.where.archivedAt, null); assert.equal(args.where.mergedIntoCustomerId, null);
   assert.deepEqual(args.where.appointments.some.locationId, { in: ["location"] }); assert.ok(args.where.appointments.some.startsAt.lte);
   assert.ok(args.select.appointments.where.startsAt.lte);
+});
+
+test("a new follow-up is titled by the staff reason and the visit procedure, never Check-in", () => {
+  assert.equal(followupSummary("Call to rebook", "Check-up"), "Call to rebook · Check-up");
+  assert.equal(followupSummary(null, "Check-up"), "Follow-up · Check-up");
+  assert.equal(followupSummary(null, null), "Follow-up");
 });

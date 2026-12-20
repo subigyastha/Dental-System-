@@ -4,6 +4,8 @@ import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "
 import { useRouter } from "next/navigation";
 import { scheduleLoadErrorMessage } from "@/lib/schedule-day";
 import { buildDayTimeline, replacementCancellationNote, groupScheduleSlots, type ScheduleDisplayGroup, type ScheduleSlot } from "@/lib/schedule-display";
+import { appointmentStatusLabel } from "@/lib/appointment-workflow";
+import { OPEN_APPOINTMENT_EVENT, takeOpenAppointment } from "@/lib/open-appointment";
 import {
   CalendarPlus2,
   Check,
@@ -189,6 +191,18 @@ export function ReservationsPage({
     Boolean(bookingState),
     Boolean(selectedAppointment),
   );
+
+  // "Adjust" on a heads-up toast (doc 62 §4) opens that visit's details here once it is loaded.
+  useEffect(() => {
+    const take = () => {
+      const id = takeOpenAppointment((candidate) => rangeAppointments.some((item) => item.id === candidate));
+      const found = id ? rangeAppointments.find((item) => item.id === id) : undefined;
+      if (found) { setBookingState(null); setSelectedAppointment(found); }
+    };
+    take();
+    window.addEventListener(OPEN_APPOINTMENT_EVENT, take);
+    return () => window.removeEventListener(OPEN_APPOINTMENT_EVENT, take);
+  }, [rangeAppointments]);
 
   const activeDate = calendarView === "month" ? selectedDayDetailsDate : selectedDate;
   const sessionRoles = sessionUser?.effectiveRoles?.length
@@ -1863,7 +1877,8 @@ type DayScheduleProps = {
   scheduleGrid: ProviderDayScheduleGrid;
 };
 
-const SCHEDULE_ROW_MIN_HEIGHT = "5rem";
+/** Fixed row height so cards sit at their exact minutes (doc 62 §4). */
+const SCHEDULE_ROW_REM = 5;
 
 export const ScheduleGridTable = memo(function ScheduleGridTable({
   appointmentById,
@@ -1872,17 +1887,17 @@ export const ScheduleGridTable = memo(function ScheduleGridTable({
   onOpenBooking,
   scheduleGrid,
 }: DayScheduleProps) {
-  const slotStarts = useMemo(
-    () =>
-      Array.from(
-        new Set(
-          scheduleGrid.providers.flatMap((provider) =>
-            provider.slots.map((slot) => slot.startTime),
-          ),
+  const slotStarts = useMemo(() => {
+    const grid = Array.from(
+      new Set(
+        scheduleGrid.providers.flatMap((provider) =>
+          provider.slots.map((slot) => slot.startTime),
         ),
-      ).sort((a, b) => Date.parse(a) - Date.parse(b)),
-    [scheduleGrid.providers],
-  );
+      ),
+    ).sort((a, b) => Date.parse(a) - Date.parse(b));
+    // Visits booked outside hours get extra 15-minute rows so they stay visible.
+    return extendRowsForVisits(grid, [...appointmentById.values()], scheduleGrid.providers.map((provider) => provider.providerId), scheduleGrid.date);
+  }, [appointmentById, scheduleGrid.date, scheduleGrid.providers]);
   const layouts = useMemo(() => {
     return scheduleGrid.providers.map((provider) => {
       const timeline = buildDayTimeline(
@@ -1924,7 +1939,7 @@ export const ScheduleGridTable = memo(function ScheduleGridTable({
           gridTemplateColumns: `64px ${layouts.map((layout) => `repeat(${layout.laneCount}, minmax(150px, 1fr)) 36px`).join(" ")}`,
           // Rows keep a minimum height and grow to fit their cards, so nothing is clipped (R6).
           gridTemplateRows: slotStarts.length
-            ? `auto repeat(${slotStarts.length}, minmax(${SCHEDULE_ROW_MIN_HEIGHT}, auto))`
+            ? `auto repeat(${slotStarts.length}, ${SCHEDULE_ROW_REM}rem)`
             : "auto",
         }}
       >
@@ -1974,10 +1989,10 @@ export const ScheduleGridTable = memo(function ScheduleGridTable({
             // Missing provider rows fail closed. History never changes this capacity state.
             const slot = slots.get(startTime);
             const hasRecord = layout.records.some(record => record.group.startRow <= row && record.group.startRow + record.group.rowSpan > row);
+            // Staff may book any time (overlaps and outside hours are shown, never blocked).
             const canBook =
-              slot?.state === "AVAILABLE" &&
-              (!lockedProviderId ||
-                lockedProviderId === layout.provider.providerId);
+              !lockedProviderId ||
+              lockedProviderId === layout.provider.providerId;
             const label =
               slot?.state === "BOOKED"
                 ? "Occupied"
@@ -1988,20 +2003,20 @@ export const ScheduleGridTable = memo(function ScheduleGridTable({
                   : slot?.state === "BLOCKED"
                     ? "Blocked"
                     : "Unavailable";
-            const book = () =>
+            const book = (event?: React.MouseEvent<HTMLElement>) =>
               onOpenBooking(
                 layout.provider.providerId,
                 scheduleGrid.date,
                 undefined,
-                startTime,
+                event ? tappedMinuteIso(event, startTime, slotStarts[row + 1]) : startTime,
               );
             return (
               <React.Fragment
                 key={`${layout.provider.providerId}-${startTime}`}
               >
                 <button
-                  aria-label={`${label}, ${layout.provider.providerName}, ${formatClockLabel(startTime)}`}
-                  className="min-w-0 border-b border-r border-[var(--border)] bg-[var(--surface-muted)] px-3 text-left text-xs text-[var(--text-muted)] enabled:hover:bg-white"
+                  aria-label={`${canBook ? "Book here" : label}, ${layout.provider.providerName}, ${formatClockLabel(startTime)}`}
+                  className={`min-w-0 border-b border-r border-[var(--border)] px-3 text-left text-xs text-[var(--text-muted)] enabled:hover:bg-[var(--accent-soft)] ${slot?.state === "AVAILABLE" || slot?.state === "BOOKED" ? "bg-white" : "bg-[var(--surface-muted)]"}`}
                   disabled={!canBook}
                   onClick={book}
                   style={{
@@ -2010,18 +2025,18 @@ export const ScheduleGridTable = memo(function ScheduleGridTable({
                   }}
                   type="button"
                 >
-                  {slot?.state === "BOOKED" || hasRecord ? "" : label}
+                  {slot?.state === "BOOKED" || hasRecord ? "" : slot?.state === "AVAILABLE" ? "" : label}
                 </button>
                 <button
                   aria-label={`Book ${layout.provider.providerName} at ${formatClockLabel(startTime)} on ${scheduleGrid.date}`}
                   className="border-b border-r border-[var(--border)] text-lg text-[var(--accent)] enabled:bg-white enabled:hover:bg-[var(--surface-muted)] disabled:text-slate-300"
                   disabled={!canBook}
-                  onClick={book}
+                  onClick={() => book()}
                   style={{
                     gridColumn: layout.column + layout.laneCount,
                     gridRow: row + 2,
                   }}
-                  title={canBook ? "Book this available time" : label}
+                  title={canBook ? "Book at this time" : label}
                   type="button"
                 >
                   {canBook ? "+" : "·"}
@@ -2048,6 +2063,9 @@ export const ScheduleGridTable = memo(function ScheduleGridTable({
               appointmentById={appointmentById}
               column={record.column}
               group={record.group}
+              height={record.height}
+              overlap={record.overlap}
+              top={record.top}
               key={`${record.provider.providerId}-${record.group.slot.appointmentId}-${record.group.startRow}`}
               lockedProviderId={lockedProviderId}
               onBookedSlotClick={onBookedSlotClick}
@@ -2070,10 +2088,16 @@ const ScheduleGridCell = memo(function ScheduleGridCell({
   onOpenBooking,
   provider,
   scheduleGrid,
+  height = 1,
+  overlap,
+  top = 0,
 }: DayScheduleProps & {
   column: number;
   group: ScheduleDisplayGroup;
+  height?: number;
+  overlap?: "overlap" | "cleanup";
   provider: ProviderDayScheduleGrid["providers"][number];
+  top?: number;
 }) {
   const { slot, rowSpan, startRow } = group;
   const appointment = slot.appointmentId
@@ -2105,8 +2129,10 @@ const ScheduleGridCell = memo(function ScheduleGridCell({
     "Booked";
   const range = `${formatClockLabel(slot.startTime)}–${formatClockLabel(slot.endTime)}`;
   const urgent = appointment?.priority === "Urgent";
+  const statusText = appointmentStatusLabel(status);
+  const overlapText = overlap === "overlap" ? ", Overlap" : overlap === "cleanup" ? ", cleanup overlap" : "";
   const label = booked
-    ? `${name}, ${procedure}, ${range}, ${status}${history ? ", history record" : ""}${urgent ? ", Urgent" : ""}${appointment?.cancellationReason ? `, ${appointment.cancellationReason}` : ""}${cancellationNote ? `, ${cancellationNote}` : ""}`
+    ? `${name}, ${procedure}, ${range}, ${statusText}${overlapText}${history ? ", history record" : ""}${urgent ? ", Urgent" : ""}${appointment?.cancellationReason ? `, ${appointment.cancellationReason}` : ""}${cancellationNote ? `, ${cancellationNote}` : ""}`
     : (cancelledSlotNote(slot) ??
       (slot.state === "AVAILABLE"
         ? "Open slot"
@@ -2116,7 +2142,7 @@ const ScheduleGridCell = memo(function ScheduleGridCell({
   return (
     <button
       aria-label={label}
-      className={`relative z-[1] min-w-0 px-3 ${rowSpan === 1 ? "py-1" : "py-2"} text-left transition ${booked ? "m-1 flex flex-col justify-start rounded-lg border border-[var(--border)] hover:brightness-95" : "border-b border-r border-[var(--border)] hover:bg-[var(--surface-muted)]"}`}
+      className={`relative z-[1] min-w-0 overflow-hidden px-2 ${height < 0.6 ? "py-0" : "py-1"} text-left transition ${booked ? "mx-0.5 flex flex-col justify-start self-start rounded-md border border-[var(--border)] hover:brightness-95" : "border-b border-r border-[var(--border)] hover:bg-[var(--surface-muted)]"}`}
       data-appointment-id={booked ? slot.appointmentId : undefined}
       data-history={history || undefined}
       disabled={!action}
@@ -2135,6 +2161,7 @@ const ScheduleGridCell = memo(function ScheduleGridCell({
       style={{
         gridColumn: column,
         gridRow: `${startRow + 2} / span ${rowSpan}`,
+        ...(booked ? { marginTop: `calc(${SCHEDULE_ROW_REM}rem * ${top.toFixed(4)})`, height: `max(1.6rem, calc(${SCHEDULE_ROW_REM}rem * ${height.toFixed(4)} - 2px))` } : {}),
         backgroundColor: booked
           ? "white"
           : slot.cancelledSummary
@@ -2150,33 +2177,19 @@ const ScheduleGridCell = memo(function ScheduleGridCell({
     >
       {booked ? (
         <>
-          <span className="flex items-center gap-2 text-sm font-semibold text-[var(--foreground)]">
+          <span className="flex items-center gap-1.5 text-sm font-semibold leading-5 text-[var(--foreground)]">
             <span className="truncate">{name}</span>
-            {urgent && rowSpan === 1 ? (
-              <span className="shrink-0 text-[12px] text-red-600">Urgent</span>
-            ) : null}
+            {height < 0.9 ? <span className="shrink-0 text-[12px] font-medium tabular-nums text-[var(--text-muted)]">{formatClockLabel(slot.startTime)}</span> : null}
+            {overlap ? <OverlapMark kind={overlap} /> : null}
+            {urgent ? <span className="shrink-0 text-[12px] text-red-600">Urgent</span> : null}
           </span>
-          {rowSpan > 1 ? (
-            <span className="mt-1 block truncate text-xs text-[var(--text-muted)]">
-              {procedure}
+          {height >= 0.9 ? (
+            <span className="block truncate text-[12px] font-medium tabular-nums text-[var(--text-muted)]">
+              {range} · {statusText}
             </span>
           ) : null}
-          <span className="mt-1 block text-[12px] font-medium tabular-nums text-[var(--text-muted)]">
-            {range}
-            {rowSpan === 1 ? ` · ${status}` : ""}
-          </span>
-          {rowSpan > 1 ? (
-            <span
-              className="mt-2 flex items-center justify-between gap-2 text-[12px] font-medium"
-              style={{ color }}
-            >
-              {status}
-              {urgent ? (
-                <span className="rounded-full bg-red-50 px-2 text-red-600">
-                  Urgent
-                </span>
-              ) : null}
-            </span>
+          {height >= 1.4 ? (
+            <span className="block truncate text-xs text-[var(--text-muted)]">{procedure}</span>
           ) : null}
           {appointment?.status === "Cancelled" ? (
             <span className="mt-0.5 block break-words text-[12px] text-red-700">
@@ -2211,6 +2224,44 @@ const ScheduleGridCell = memo(function ScheduleGridCell({
     </button>
   );
 });
+
+function OverlapMark({ kind }: { kind: "overlap" | "cleanup" }) {
+  return kind === "overlap"
+    ? <span className="shrink-0 rounded bg-orange-100 px-1 text-[11px] font-semibold text-orange-800">Overlap</span>
+    : <span className="shrink-0 rounded bg-orange-50 px-1 text-[11px] font-medium text-orange-700">Cleanup</span>;
+}
+
+/** Clinic-time ISO for where a free spot in a row was tapped, snapped to 5 minutes. */
+function tappedMinuteIso(event: React.MouseEvent<HTMLElement>, rowStart: string, nextRowStart?: string) {
+  const rect = event.currentTarget.getBoundingClientRect();
+  const fraction = rect.height > 0 ? Math.min(0.999, Math.max(0, (event.clientY - rect.top) / rect.height)) : 0;
+  const start = Date.parse(rowStart);
+  const end = nextRowStart ? Date.parse(nextRowStart) : start + 15 * 60_000;
+  const minutes = Math.floor(((end - start) / 60_000) * fraction / 5) * 5;
+  return new Date(start + minutes * 60_000).toISOString();
+}
+
+/** Adds 15-minute rows before/after the grid for visits booked outside hours. */
+export function extendRowsForVisits(rows: string[], appointments: Appointment[], providerIds: string[], dateKey: string) {
+  if (!rows.length) return rows;
+  const providers = new Set(providerIds);
+  const step = 15 * 60_000;
+  let first = Date.parse(rows[0]);
+  let last = Date.parse(rows[rows.length - 1]) + step;
+  for (const item of appointments) {
+    if (!providers.has(item.providerId) || toDateKey(item.startsAtIso) !== dateKey || ["Rescheduled", "FollowUpRequired"].includes(item.status)) continue;
+    const start = Date.parse(item.startsAtIso);
+    const end = start + item.durationMinutes * 60_000;
+    if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
+    while (start < first) first -= step;
+    while (end > last) last += step;
+  }
+  const extra: string[] = [];
+  for (let time = first; time < Date.parse(rows[0]); time += step) extra.push(new Date(time).toISOString());
+  const after: string[] = [];
+  for (let time = Date.parse(rows[rows.length - 1]) + step; time < last; time += step) after.push(new Date(time).toISOString());
+  return extra.length || after.length ? [...extra, ...rows, ...after] : rows;
+}
 
 export function MobileDayScheduleList({
   appointmentById,

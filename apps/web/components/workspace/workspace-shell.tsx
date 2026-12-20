@@ -5,6 +5,7 @@ import { InstallAppButton } from "@/components/pwa-provider";
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
+import { requestOpenAppointment } from "@/lib/open-appointment";
 import {
   Bell,
   CalendarDays,
@@ -94,7 +95,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
       return;
     }
 
-    const timer = window.setTimeout(() => clearToast(), 3000);
+    const timer = window.setTimeout(() => clearToast(), toast.tone === "warning" ? 10000 : 3000);
     return () => window.clearTimeout(timer);
   }, [clearToast, toast]);
 
@@ -378,9 +379,24 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
       {toast ? (
         <div
           aria-live="polite"
-          className="fixed bottom-24 right-4 z-40 rounded-md border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-sm shadow-[var(--card-shadow)] lg:bottom-4"
+          className={`fixed bottom-24 right-4 z-[60] flex max-w-[calc(100vw-2rem)] items-center gap-3 rounded-md border px-4 py-3 text-sm shadow-[var(--card-shadow)] lg:bottom-4 ${toast.tone === "warning" ? "border-amber-300 bg-[#fff7e0] text-[#7a5200]" : "border-[var(--border)] bg-[var(--surface)]"}`}
+          role={toast.tone === "warning" ? "alert" : undefined}
         >
-          {toast.message}
+          <span>{toast.message}</span>
+          {toast.action ? (
+            <button
+              className="min-h-10 shrink-0 rounded-md border border-amber-400 bg-white px-3 font-medium text-[var(--foreground)]"
+              onClick={() => {
+                const appointmentId = toast.action!.appointmentId;
+                clearToast();
+                if (!["/reservations", "/my-schedule", "/today"].some((root) => pathname?.startsWith(root))) router.push(scheduleHref);
+                requestOpenAppointment(appointmentId);
+              }}
+              type="button"
+            >
+              {toast.action.label}
+            </button>
+          ) : null}
         </div>
       ) : null}
       <QuickBookSurface />

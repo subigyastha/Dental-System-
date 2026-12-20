@@ -133,6 +133,9 @@ test("visit history shows the visit record's procedure, note and follow-up", () 
   assert.equal(visitTimelineTitle(recorded), "Completed appointment · Scaling");
   assert.equal(visitTimelineDetail(recorded), "Dr A · Mild gum bleeding · Follow-up 2027-06-10");
   assert.equal(visitTimelineDetail({ ...base, status: "Cancelled", cancellationReason: "Sick", session: null }), "Dr A · Sick");
+  assert.equal(visitTimelineTitle({ ...base, status: "CheckedIn", session: null }), "Confirmed appointment · Booked cleaning");
+  assert.equal(visitTimelineTitle({ ...base, status: "InProgress", session: null }), "Confirmed appointment · Booked cleaning");
+  assert.equal(visitTimelineTitle({ ...base, status: "Scheduled", session: null }), "Booked appointment · Booked cleaning");
 });
 
 test("due directory returns bounded task previews and counts with the same tenant and location scope", async () => {

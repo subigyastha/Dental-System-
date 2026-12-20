@@ -23,8 +23,9 @@ export function findSelectedBookingSlot(slots: RankedBookingSlot[], selectedIso:
   return slots.find((slot) => isSameBookingTime(slot.startsAtIso, selectedIso));
 }
 
+/** Time-based booking: 5-minute steps, 5 min to 24 h (doc 64 §5.4). */
 export function isValidBookingDuration(minutes: number | undefined) {
-  return minutes === undefined || (Number.isInteger(minutes) && minutes >= 15 && minutes <= 1440 && minutes % 15 === 0);
+  return minutes === undefined || (Number.isInteger(minutes) && minutes >= 5 && minutes <= 1440 && minutes % 5 === 0);
 }
 
 export type GuidedBookingStep =

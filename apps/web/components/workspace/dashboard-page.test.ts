@@ -9,6 +9,7 @@ import {
   todayActionLabel,
   todayAppointments,
   todayFollowups,
+  todayOverlaps,
 } from "./dashboard-page";
 import type { FollowupWorkTask } from "./followup-work-queue";
 import type { Appointment, AppointmentStatus } from "@/lib/domain";
@@ -35,12 +36,12 @@ test("Today lists what is still to come in time order and counts the day", () =>
   ]);
   assert.deepEqual(groups.upcoming.map((item) => item.id), ["a", "b"]);
   assert.deepEqual(groups.done.map((item) => item.id), ["c"]);
-  assert.deepEqual(groups.counts, { booked: 3, toCome: 2, here: 1, done: 1 });
+  assert.deepEqual(groups.counts, { booked: 3, toCome: 2, confirmed: 2, done: 1 });
 });
 
 test("status steps are short labels that open the details drawer", () => {
   assert.equal(todayActionLabel("Scheduled"), "Confirm");
-  assert.equal(todayActionLabel("Confirmed"), "Check in");
+  assert.equal(todayActionLabel("Confirmed"), "Complete");
   assert.equal(todayActionLabel("CheckedIn"), "Complete");
   assert.equal(todayActionLabel("Completed"), "Open");
 
@@ -49,7 +50,8 @@ test("status steps are short labels that open the details drawer", () => {
     done: [], canBook: true, onBook: () => undefined, onOpen: () => undefined,
   }));
   assert.match(html, /Client a/);
-  assert.match(html, /Check in/);
+  assert.match(html, /Complete/);
+  assert.doesNotMatch(html, /Check in/);
   assert.match(html, /10:00/);
 });
 
@@ -83,4 +85,25 @@ test("follow-up rows offer Log and Book only to staff who can act on them", () =
   assert.match(html, /Overdue/);
   assert.match(html, /href="tel:9800000000"/);
   assert.match(html, /href="\/followups"/);
+});
+
+test("Today lists same-doctor overlaps once per pair; cleanup-only and other doctors are not listed", () => {
+  const items = todayOverlaps([
+    appointment("a", "2026-12-10T08:15:00.000Z", "Scheduled"),
+    appointment("b", "2026-12-10T08:30:00.000Z", "Confirmed"),
+    appointment("c", "2026-12-10T08:45:00.000Z", "Scheduled"),
+    { ...appointment("d", "2026-12-10T08:15:00.000Z", "Scheduled"), providerId: "provider-2" },
+    appointment("e", "2026-12-10T08:20:00.000Z", "Cancelled"),
+  ]);
+  assert.deepEqual(items.map((item) => item.ids), [["a", "b"], ["b", "c"]]);
+  assert.match(items[0].label, /Client a 14:00 and Client b 14:15/);
+});
+
+test("tapping a row's name opens the visit", () => {
+  const html = renderToStaticMarkup(createElement(TodayAppointmentList, {
+    upcoming: [appointment("a", "2026-12-10T04:15:00.000Z", "Scheduled")],
+    done: [], canBook: true, onBook: () => undefined, onOpen: () => undefined,
+  }));
+  assert.match(html, /<button[^>]*>Client a<\/button>/);
+  assert.match(html, /Booked/);
 });

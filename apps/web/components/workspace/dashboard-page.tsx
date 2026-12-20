@@ -14,7 +14,9 @@ import { useQuickBook } from "@/components/workspace/quick-book-provider";
 import { StaffFollowupDialog } from "@/components/workspace/staff-followup-actions";
 import { buildAppointmentView } from "@/components/workspace/workspace-utils";
 import { apiFetchJson } from "@/lib/api-client";
-import { getPrimaryAppointmentAction } from "@/lib/appointment-workflow";
+import { displayAppointmentStatus, getPrimaryAppointmentAction } from "@/lib/appointment-workflow";
+import { scheduleOverlapMarks } from "@/lib/booking-check";
+import { OPEN_APPOINTMENT_EVENT, takeOpenAppointment } from "@/lib/open-appointment";
 import type { Appointment, AppointmentStatus } from "@/lib/domain";
 import { clinicDateTime, isTimedFollowup, orderTodayFollowups } from "@/lib/followup-work";
 import { isAbortedRequest, requestErrorMessage } from "@/lib/request-error";
@@ -46,7 +48,7 @@ export function todayAppointments(appointments: Appointment[]) {
     counts: {
       booked: booked.length,
       toCome: upcoming.length,
-      here: upcoming.filter((item) => item.status === "CheckedIn" || item.status === "InProgress").length,
+      confirmed: upcoming.filter((item) => displayAppointmentStatus(item.status) === "Confirmed").length,
       done: done.length,
     },
   };
@@ -65,7 +67,31 @@ export function todayFollowups(dueToday: FollowupWorkTask[], overdue: FollowupWo
 export function todayActionLabel(status: AppointmentStatus) {
   const action = getPrimaryAppointmentAction(status);
   if (!action) return "Open";
-  return action.status === "Confirmed" ? "Confirm" : action.status === "CheckedIn" ? "Check in" : "Complete";
+  return action.status === "Confirmed" ? "Confirm" : "Complete";
+}
+
+export type TodayOverlap = { ids: [string, string]; label: string };
+
+/** "2 overlaps today" (doc 62 §4): each pair of same-doctor visits that overlap, for reception to sort out. */
+export function todayOverlaps(appointments: Appointment[]): TodayOverlap[] {
+  const marks = scheduleOverlapMarks(appointments.map((item) => ({ id: item.id, providerId: item.providerId, startsAtIso: item.startsAtIso, endsAtIso: endIso(item), bufferMinutes: item.bufferMinutes, status: item.status })));
+  const byId = new Map(appointments.map((item) => [item.id, item]));
+  const pairs: TodayOverlap[] = [];
+  const seen = new Set<string>();
+  for (const [id, mark] of marks) {
+    if (mark.kind !== "overlap") continue;
+    for (const otherId of mark.withIds) {
+      const key = [id, otherId].sort().join("|");
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const [first, second] = [byId.get(id)!, byId.get(otherId)!].sort((a, b) => Date.parse(a.startsAtIso) - Date.parse(b.startsAtIso));
+      const overlapsReal = Date.parse(first.startsAtIso) < Date.parse(endIso(second)) && Date.parse(second.startsAtIso) < Date.parse(endIso(first));
+      if (!overlapsReal) continue;
+      const who = (item: Appointment) => item.clientSummary?.name ?? "Client";
+      pairs.push({ ids: [first.id, second.id], label: `${who(first)} ${timeLabel(first.startsAtIso)} and ${who(second)} ${timeLabel(second.startsAtIso)}${first.providerSummary?.name ? ` · ${first.providerSummary.name}` : ""}` });
+    }
+  }
+  return pairs;
 }
 
 function timeLabel(iso: string) {
@@ -145,6 +171,18 @@ export function TodayPage() {
   }, [canFollowup, revision]);
 
   const groups = useMemo(() => todayAppointments(appointments ?? []), [appointments]);
+  const overlaps = useMemo(() => todayOverlaps(groups.upcoming), [groups.upcoming]);
+
+  // "Adjust" on a heads-up toast opens that visit here when it is today's.
+  useEffect(() => {
+    const take = () => {
+      const id = takeOpenAppointment((candidate) => Boolean(appointments?.some((item) => item.id === candidate)));
+      if (id) { setEditing(null); setSelectedId(id); }
+    };
+    take();
+    window.addEventListener(OPEN_APPOINTMENT_EVENT, take);
+    return () => window.removeEventListener(OPEN_APPOINTMENT_EVENT, take);
+  }, [appointments]);
   const selected = appointments?.find((item) => item.id === selectedId) ?? null;
 
   const bookFollowup = (task: FollowupWorkTask) =>
@@ -171,11 +209,13 @@ export function TodayPage() {
       <TodayCounts
         booked={appointments ? groups.counts.booked : null}
         followups={canFollowup ? (followups ? followupCount : null) : undefined}
-        here={appointments ? groups.counts.here : null}
+        confirmed={appointments ? groups.counts.confirmed : null}
         toCome={appointments ? groups.counts.toCome : null}
       />
 
       {notice ? <p className="text-sm text-[var(--text-muted)]" role="status">{notice}</p> : null}
+
+      {overlaps.length ? <TodayOverlapLine items={overlaps} onOpen={setSelectedId} /> : null}
 
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1.4fr)_minmax(300px,1fr)]">
         <Panel title="Appointments">
@@ -276,11 +316,26 @@ export function TodayPage() {
   );
 }
 
-function TodayCounts({ booked, toCome, here, followups }: { booked: number | null; toCome: number | null; here: number | null; followups?: number | null }) {
+export function TodayOverlapLine({ items, onOpen }: { items: TodayOverlap[]; onOpen: (id: string) => void }) {
+  return (
+    <section aria-label="Overlaps today" className="rounded-lg border border-orange-300 bg-orange-50 px-4 py-3 text-sm text-orange-950">
+      <p className="font-semibold">{items.length === 1 ? "1 overlap today" : `${items.length} overlaps today`}</p>
+      <ul className="mt-1 space-y-1">
+        {items.map((item) => (
+          <li key={item.ids.join("|")}>
+            <button className="min-h-10 text-left underline decoration-dotted underline-offset-4 hover:text-orange-800" onClick={() => onOpen(item.ids[1])} type="button">{item.label}</button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function TodayCounts({ booked, toCome, confirmed, followups }: { booked: number | null; toCome: number | null; confirmed: number | null; followups?: number | null }) {
   const tiles = [
     { label: "Booked today", value: booked },
     { label: "Still to come", value: toCome },
-    { label: "Checked in", value: here },
+    { label: "Confirmed", value: confirmed },
     ...(followups === undefined ? [] : [{ label: "Follow-ups due", value: followups }]),
   ];
   return (
@@ -347,7 +402,8 @@ function TodayAppointmentRow({ appointment, onOpen }: { appointment: Appointment
         <div className="text-xs font-normal text-[var(--text-muted)]">{timeLabel(endIso(appointment))}</div>
       </div>
       <div className="min-w-0 flex-1">
-        <div className="truncate font-medium text-[var(--foreground)]">{name}</div>
+        {/* Tapping the name opens the visit, like the button. */}
+        <button className="block max-w-full truncate text-left font-medium text-[var(--foreground)] underline-offset-4 hover:underline" onClick={() => onOpen(appointment.id)} type="button">{name}</button>
         <div className="mt-0.5 truncate text-sm text-[var(--text-muted)]">{[procedure, provider].filter(Boolean).join(" · ") || "Visit"}</div>
         <div className="mt-1"><StatusPill status={appointment.status} /></div>
       </div>
