@@ -34,8 +34,10 @@ export class LogPastAppointmentDto extends BookingProcedureDto {
   @IsISO8601()
   startsAtIso!: string;
 
-  // durationMinutes (inherited, 15-1440 in steps of 15) is required here;
-  // the service rejects a missing value.
+  /** The end time; or send durationMinutes (inherited, 5-1440 in 5-min steps). */
+  @IsOptional()
+  @IsISO8601()
+  endsAtIso?: string;
 
   @IsIn(pastAppointmentOutcomes)
   outcome!: PastAppointmentOutcome;

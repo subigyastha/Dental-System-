@@ -479,11 +479,12 @@ test("a custom procedure hold replays its original name and rejects changed proc
 
 test("booking duration DTOs reject fractional and out-of-range values", () => {
   for (const Dto of [RankedAvailabilityQueryDto, CreateBookingSlotHoldDto, ConfirmBookingDto]) {
-    for (const durationMinutes of [0, -1, 1, 20, 1.5, 1441, "bad"]) {
+    // Lengths are 5-1440 minutes in 5-minute steps (doc 64 §1).
+    for (const durationMinutes of [0, -1, 1, 22, 1.5, 1441, "bad"]) {
       const errors = validateSync(plainToInstance(Dto as new () => { durationMinutes?: number }, { durationMinutes }));
       assert.ok(errors.some(error => error.property === "durationMinutes"), `${Dto.name}: ${durationMinutes}`);
     }
-    for (const durationMinutes of [undefined, 15, 1440, "30"]) {
+    for (const durationMinutes of [undefined, 5, 20, 1440, "30"]) {
       const errors = validateSync(plainToInstance(Dto as new () => { durationMinutes?: number }, { durationMinutes }));
       assert.ok(!errors.some(error => error.property === "durationMinutes"), `${Dto.name}: ${durationMinutes}`);
     }

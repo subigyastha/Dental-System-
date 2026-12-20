@@ -18,9 +18,9 @@ export class BookingProcedureDto {
   @IsOptional()
   @Type(() => Number)
   @IsInt()
-  @Min(15)
+  @Min(5)
   @Max(1440)
-  @IsDivisibleBy(15)
+  @IsDivisibleBy(5)
   durationMinutes?: number;
 }
 
@@ -30,7 +30,7 @@ export function assertBookingProcedure(input: BookingProcedureDto) {
     throw new BadRequestException("Choose a catalog procedure or enter one custom procedure (up to 120 characters).");
   }
   if ((!input.serviceId && input.durationMinutes === undefined) ||
-      (input.durationMinutes !== undefined && (!Number.isInteger(input.durationMinutes) || input.durationMinutes < 15 || input.durationMinutes > 1440 || input.durationMinutes % 15 !== 0))) {
-    throw new BadRequestException("Duration must be 15-1440 minutes in 15-minute increments.");
+      (input.durationMinutes !== undefined && (!Number.isInteger(input.durationMinutes) || input.durationMinutes < 5 || input.durationMinutes > 1440 || input.durationMinutes % 5 !== 0))) {
+    throw new BadRequestException("Duration must be 5-1440 minutes in 5-minute steps.");
   }
 }

@@ -5,8 +5,10 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  NotFoundException,
 } from "@nestjs/common";
 
+import { displayAppointmentStatus } from "../scheduling/booking-time";
 import { AppointmentsService } from "./appointments.service";
 
 const actor = {
@@ -66,71 +68,19 @@ test("appointment range carries directory-safe labels without a Client directory
   assert.ok(query?.include?.provider, "range query must select the provider label");
 });
 
-test("appointment create returns a clear provider conflict when the database overlap guard rejects the slot", async () => {
-  let checkedDurationMinutes: number | undefined;
-  const prisma = {
-    customer: {
-      findFirst: async () => ({ id: "client-a" }),
-    },
-    provider: {
-      findFirst: async () => ({
-        id: "provider-a",
-        organizationId: "clinic-a",
-        status: "Available",
-        user: { status: "Active" },
-      }),
-    },
-    resource: {
-      findFirst: async () => null,
-    },
-    $transaction: async () => {
-      throw new Error(
-        'ERROR: conflicting key value violates exclusion constraint "Appointment_provider_time_no_overlap" SQLSTATE 23P01',
-      );
-    },
-  };
-  const scheduling = {
-    getServiceTiming: async () => ({ durationMinutes: 30, serviceBufferMinutes: 0 }),
-    assertSlotAvailable: async ({ durationMinutes }: { durationMinutes: number }) => {
-      checkedDurationMinutes = durationMinutes;
-    },
-  };
-  const service = new AppointmentsService(
-    prisma as never,
-    { requireSession: async () => actor } as never,
-    scheduling as never,
-  );
-
-  await assert.rejects(
-    service.create({
-      organizationId: "clinic-a",
-      customerId: "client-a",
-      providerId: "provider-a",
-      serviceIds: ["service-a"],
-      startsAtIso: "2030-01-01T09:00:00.000Z",
-      durationMinutes: 60,
-      bufferMinutes: 0,
-      priority: "Normal",
-    }),
-    (error) => {
-      assert.ok(error instanceof ConflictException);
-      assert.equal(error.message, "Slot no longer available for the selected provider");
-      assert.equal(checkedDurationMinutes, 60);
-      return true;
-    },
-  );
-});
-
 function bookingServiceForClient(
   client: {
     id: string;
     archivedAt: Date | null;
     mergedIntoCustomerId: string | null;
   } | null,
-  holds: Array<Record<string, unknown>> = [],
+  _holds: Array<Record<string, unknown>> = [],
+  checkResult: Record<string, unknown> = {},
 ) {
   let createdAppointment = false;
   let consumedHold = false;
+  const checkCalls: Array<Record<string, unknown>> = [];
+  const audits: Array<Record<string, unknown>> = [];
   const prisma = {
     customer: {
       findFirst: async () => client,
@@ -150,7 +100,6 @@ function bookingServiceForClient(
       operation({
         $queryRaw: async () => [{ id: "provider-a" }],
         bookingSlotHold: {
-          findMany: async () => holds,
           updateMany: async () => {
             consumedHold = true;
             return { count: 1 };
@@ -163,13 +112,26 @@ function bookingServiceForClient(
           },
         },
         auditLog: {
-          create: async () => ({ id: "audit-a" }),
+          create: async ({ data }: { data: Record<string, unknown> }) => {
+            audits.push(data);
+            return { id: "audit-a" };
+          },
         },
       }),
   };
   const scheduling = {
     getServiceTiming: async () => ({ durationMinutes: 30, serviceBufferMinutes: 0 }),
-    assertSlotAvailable: async () => undefined,
+    checkStaffBooking: async (params: Record<string, unknown>) => {
+      checkCalls.push(params);
+      return {
+        result: "free",
+        interval: { bufferMinutes: 10 },
+        flags: { overlap: false, cleanupOnly: false, outsideHours: false, pastTime: false, possibleDuplicate: false },
+        overlaps: [],
+        warnings: [],
+        ...checkResult,
+      };
+    },
     invalidateAppointmentPlanning: () => undefined,
   };
 
@@ -181,6 +143,8 @@ function bookingServiceForClient(
     ),
     wasCreated: () => createdAppointment,
     wasHoldConsumed: () => consumedHold,
+    checkCalls,
+    audits,
   };
 }
 
@@ -202,11 +166,47 @@ test("appointment create allows an active client", async () => {
     mergedIntoCustomerId: null,
   });
 
-  assert.deepEqual(await service.create(lifecycleBooking), { id: "appointment-a" });
+  assert.equal((await service.create(lifecycleBooking)).id, "appointment-a");
   assert.equal(wasCreated(), true);
 });
 
-test("appointment create respects another actor's active slot hold", async () => {
+test("appointment create saves an overlapping visit and returns the overlap (no database guard)", async () => {
+  const { service, wasCreated, audits, checkCalls } = bookingServiceForClient(
+    { id: "client-a", archivedAt: null, mergedIntoCustomerId: null },
+    [],
+    {
+      result: "overlap",
+      flags: { overlap: true, cleanupOnly: false, outsideHours: false, pastTime: false, possibleDuplicate: false },
+      overlaps: [{ appointmentId: "appointment-m33", cleanupOnly: false, overlapMinutes: 10 }],
+    },
+  );
+  const result = await service.create(lifecycleBooking);
+  assert.equal(wasCreated(), true);
+  assert.equal(result.check.result, "overlap");
+  assert.equal(audits[0].description, "Booked with overlap");
+  assert.equal(checkCalls[0].clientId, "client-a");
+  assert.equal(checkCalls[0].minimumBufferMinutes, 0);
+});
+
+test("appointment create refuses only data errors: 15-min rule is gone, 5-min steps apply", async () => {
+  const ok = bookingServiceForClient({ id: "client-a", archivedAt: null, mergedIntoCustomerId: null });
+  assert.equal((await ok.service.create({ ...lifecycleBooking, durationMinutes: 25 })).id, "appointment-a");
+  const endOnly = bookingServiceForClient({ id: "client-a", archivedAt: null, mergedIntoCustomerId: null });
+  await endOnly.service.create({ ...lifecycleBooking, durationMinutes: undefined, endsAtIso: "2030-01-01T09:10:00.000Z" });
+  assert.equal(endOnly.wasCreated(), true);
+  for (const change of [{ durationMinutes: 22 }, { startsAtIso: "2030-01-01T09:03:00.000Z" }]) {
+    const bad = bookingServiceForClient({ id: "client-a", archivedAt: null, mergedIntoCustomerId: null });
+    await assert.rejects(bad.service.create({ ...lifecycleBooking, ...change }), BadRequestException);
+    assert.equal(bad.wasCreated(), false);
+  }
+  const past = bookingServiceForClient({ id: "client-a", archivedAt: null, mergedIntoCustomerId: null });
+  await assert.rejects(
+    past.service.create({ ...lifecycleBooking, startsAtIso: "2020-01-01T09:00:00.000Z" }),
+    (error: unknown) => (error as { getResponse?: () => { code?: string } }).getResponse?.().code === "PAST_TIME",
+  );
+});
+
+test("another actor's hold never blocks a staff booking", async () => {
   const startsAt = new Date(lifecycleBooking.startsAtIso);
   const { service, wasCreated } = bookingServiceForClient(
     {
@@ -232,8 +232,8 @@ test("appointment create respects another actor's active slot hold", async () =>
     ],
   );
 
-  await assert.rejects(service.create(lifecycleBooking), ConflictException);
-  assert.equal(wasCreated(), false);
+  assert.equal((await service.create(lifecycleBooking)).id, "appointment-a");
+  assert.equal(wasCreated(), true);
 });
 
 test("appointment create consumes the actor's exact active slot hold", async () => {
@@ -267,7 +267,7 @@ test("appointment create consumes the actor's exact active slot hold", async () 
     ],
   );
 
-  assert.deepEqual(await service.create(heldBooking), { id: "appointment-a" });
+  assert.equal((await service.create(heldBooking)).id, "appointment-a");
   assert.equal(wasCreated(), true);
   assert.equal(wasHoldConsumed(), true);
 });
@@ -377,14 +377,18 @@ test("appointment status endpoint rejects arbitrary, terminal, and successor-les
     {} as never,
   );
 
-  await assert.rejects(
-    service.updateStatus("appointment-a", { status: "Completed" }),
-    (error) => {
-      assert.ok(error instanceof BadRequestException);
-      assert.equal(error.message, "Cannot transition an appointment from Scheduled to Completed");
-      return true;
-    },
-  );
+  for (const status of ["CheckedIn", "InProgress"] as const) {
+    await assert.rejects(
+      service.updateStatus("appointment-a", { status }),
+      (error) => {
+        assert.ok(error instanceof BadRequestException);
+        assert.equal((error.getResponse() as { code?: string }).code, "STATUS_NOT_USED");
+        return true;
+      },
+    );
+  }
+  await assert.rejects(service.checkIn("appointment-a"), BadRequestException);
+  await assert.rejects(service.start("appointment-a"), BadRequestException);
   await assert.rejects(
     service.updateStatus("appointment-a", { status: "Rescheduled", note: "Move it" }),
     (error) => {
@@ -436,7 +440,7 @@ test("reschedule rejects terminal appointments before it can create a successor"
     }),
     (error) => {
       assert.ok(error instanceof BadRequestException);
-      assert.equal(error.message, "Only scheduled or confirmed appointments can be rescheduled");
+      assert.equal(error.message, "Only booked or confirmed appointments can be rescheduled");
       return true;
     },
   );
@@ -482,13 +486,14 @@ function rescheduleFixture(options: { claimCount?: number; conflict?: boolean; d
         assert.deepEqual(args.where, {
           id: "appointment-a",
           organizationId: "clinic-a",
-          status: { in: ["Scheduled", "Confirmed"] },
+          status: { in: ["Scheduled", "Confirmed", "CheckedIn", "InProgress"] },
         });
         return { count: options.claimCount ?? 1 };
       },
-      create: async (args: { data: { sourceAppointmentId: string; startsAt: Date; endsAt: Date } }) => {
+      create: async (args: { data: { sourceAppointmentId: string; startsAt: Date; endsAt: Date; bufferMinutes: number } }) => {
         calls.push("create");
         assert.equal(args.data.sourceAppointmentId, "appointment-a");
+        assert.equal(args.data.bufferMinutes, 10, "configured service buffer is preserved");
         assert.equal(args.data.startsAt.toISOString(), "2030-01-01T08:15:00.000Z");
         assert.equal(args.data.endsAt.getTime(), args.data.startsAt.getTime() + (options.durationMinutes ?? 30) * 60_000);
         return { id: "successor-a" };
@@ -510,11 +515,17 @@ function rescheduleFixture(options: { claimCount?: number; conflict?: boolean; d
     $transaction: async (run: (transaction: typeof tx) => Promise<unknown>) => run(tx),
   } as never, { requireSession: async () => actor } as never, {
     getServiceTiming: async () => ({ durationMinutes: 30, serviceBufferMinutes: 10 }),
-    assertSlotAvailable: async (args: { excludeAppointmentId?: string; durationMinutes: number; bufferMinutes: number }) => {
-      excludedId = args.excludeAppointmentId;
-      assert.equal(args.durationMinutes, options.durationMinutes ?? 30);
-      assert.equal(args.bufferMinutes, 10, "configured service buffer is preserved");
-      if (options.conflict) throw new ConflictException("Another appointment occupies this time");
+    checkStaffBooking: async (args: { excludeAppointmentIds?: string[]; startsAt: Date; endsAt: Date }) => {
+      calls.push("check");
+      excludedId = args.excludeAppointmentIds?.join(",");
+      assert.equal((args.endsAt.getTime() - args.startsAt.getTime()) / 60_000, options.durationMinutes ?? 30);
+      return {
+        result: options.conflict ? "overlap" : "free",
+        interval: { bufferMinutes: 10 },
+        flags: { overlap: Boolean(options.conflict), cleanupOnly: false, outsideHours: false, pastTime: false, possibleDuplicate: false },
+        overlaps: options.conflict ? [{ appointmentId: "appointment-b", cleanupOnly: false }] : [],
+        warnings: [],
+      };
     },
     invalidateAppointmentPlanning: () => undefined,
   } as never);
@@ -531,30 +542,31 @@ function rescheduleFixture(options: { claimCount?: number; conflict?: boolean; d
 
 test("reschedule shifts a 30-minute visit by 15 minutes excluding only its original appointment", async () => {
   const fixture = rescheduleFixture();
-  assert.deepEqual(await fixture.run(), {
-    originalAppointmentId: "appointment-a", successorAppointmentId: "successor-a",
-  });
+  const result = await fixture.run();
+  assert.equal(result.originalAppointmentId, "appointment-a");
+  assert.equal(result.successorAppointmentId, "successor-a");
+  assert.equal(result.check.result, "free");
   assert.equal(fixture.excludedId(), "appointment-a");
-  assert.deepEqual(fixture.calls, ["claim", "create"]);
+  assert.deepEqual(fixture.calls, ["check", "claim", "create"]);
 });
 
-test("reschedule still rejects another appointment occupying the shifted time", async () => {
+test("reschedule onto another visit's time is saved and reports the overlap", async () => {
   const fixture = rescheduleFixture({ conflict: true });
-  await assert.rejects(fixture.run(), ConflictException);
-  assert.equal(fixture.excludedId(), "appointment-a");
-  assert.deepEqual(fixture.calls, []);
+  const result = await fixture.run();
+  assert.equal(result.check.result, "overlap");
+  assert.deepEqual(fixture.calls, ["check", "claim", "create"]);
 });
 
 test("reschedule cannot create a second successor after the original changed", async () => {
   const fixture = rescheduleFixture({ claimCount: 0 });
   await assert.rejects(fixture.run(), ConflictException);
-  assert.deepEqual(fixture.calls, ["claim"]);
+  assert.deepEqual(fixture.calls, ["check", "claim"]);
 });
 
 test("reschedule preserves a custom period shorter than the service preset and keeps its buffer", async () => {
   const fixture = rescheduleFixture({ durationMinutes: 15 });
   await fixture.run();
-  assert.deepEqual(fixture.calls, ["claim", "create"]);
+  assert.deepEqual(fixture.calls, ["check", "claim", "create"]);
 });
 
 test("reschedule rejects invalid custom periods before changing the original", async () => {
@@ -668,4 +680,119 @@ test("completion authority uses roles at the visit location and rejects location
   const unlocated = completionFixture({ session: { ...actor, effectiveRoleScopes: [{ role: "Receptionist", locationId: "location-a" }] } });
   unlocated.appointment.locationId = null as never;
   await assert.rejects(unlocated.service.updateStatus("visit-a", { status: "Completed" }), ForbiddenException);
+});
+
+test("Completed is reachable straight from Booked or Confirmed (no check-in step)", async () => {
+  for (const initialStatus of ["Scheduled", "Confirmed"]) {
+    const f = completionFixture({ initialStatus });
+    await f.service.complete("visit-a");
+    assert.equal(f.appointment.status, "Completed");
+  }
+});
+
+test("old Checked-in and In-progress rows read as Confirmed", async () => {
+  assert.equal(displayAppointmentStatus("CheckedIn"), "Confirmed");
+  assert.equal(displayAppointmentStatus("InProgress"), "Confirmed");
+  assert.equal(displayAppointmentStatus("Scheduled"), "Scheduled");
+});
+
+function adjustFixture(options: {
+  status?: string; invoices?: number; changed?: number; organizationId?: string; overlap?: boolean;
+} = {}) {
+  const writes: Array<{ kind: string; data: Record<string, unknown> }> = [];
+  const locks: string[] = [];
+  const updatedAt = new Date("2029-12-01T00:00:00.000Z");
+  const existing = {
+    id: "appointment-a", organizationId: "clinic-a", locationId: "location-a", customerId: "client-a",
+    providerId: "provider-a", startsAt: new Date("2030-01-01T08:00:00.000Z"),
+    endsAt: new Date("2030-01-01T08:30:00.000Z"), durationMinutes: 30, bufferMinutes: 10,
+    status: options.status ?? "Confirmed", updatedAt, services: [{ serviceId: "service-a" }],
+  };
+  const tx = {
+    $queryRaw: async (sql: { values: unknown[] }) => { locks.push(String(sql.values[0])); return [{ id: sql.values[0] }]; },
+    appointment: {
+      updateMany: async ({ where, data }: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
+        assert.equal(where.organizationId, "clinic-a");
+        assert.equal((where.updatedAt as Date).getTime(), updatedAt.getTime());
+        if ((options.changed ?? 1) === 1) writes.push({ kind: "update", data });
+        return { count: options.changed ?? 1 };
+      },
+      findFirst: async () => ({ updatedAt: new Date("2029-12-02T00:00:00.000Z") }),
+    },
+    workflowEvent: { create: async ({ data }: { data: Record<string, unknown> }) => { writes.push({ kind: "event", data }); } },
+    auditLog: { create: async ({ data }: { data: Record<string, unknown> }) => { writes.push({ kind: "audit", data }); } },
+  };
+  const checkCalls: Array<Record<string, unknown>> = [];
+  const service = new AppointmentsService({
+    appointment: {
+      findFirst: async ({ where }: { where: { organizationId: string } }) =>
+        where.organizationId === (options.organizationId ?? "clinic-a") ? existing : null,
+    },
+    invoice: { count: async () => options.invoices ?? 0 },
+    payment: { count: async () => 0 },
+    provider: { findFirst: async () => ({ id: "provider-b" }) },
+    $transaction: async (run: (transaction: typeof tx) => Promise<unknown>) => run(tx),
+  } as never, { requireSession: async () => actor } as never, {
+    checkStaffBooking: async (params: Record<string, unknown>) => {
+      checkCalls.push(params);
+      return {
+        result: options.overlap ? "overlap" : "free",
+        interval: { bufferMinutes: 10 },
+        flags: { overlap: Boolean(options.overlap), cleanupOnly: false, outsideHours: false, pastTime: false, possibleDuplicate: false },
+        overlaps: options.overlap ? [{ appointmentId: "appointment-m33", cleanupOnly: false }] : [],
+        warnings: [],
+      };
+    },
+    invalidateAppointmentPlanning: () => undefined,
+  } as never);
+  return { service, writes, locks, checkCalls };
+}
+
+test("adjust-time changes the visit in place and audits the old and new times", async () => {
+  const f = adjustFixture({ overlap: true });
+  const result = await f.service.adjustTime("appointment-a", {
+    startsAtIso: "2030-01-01T08:15:00.000Z",
+    endsAtIso: "2030-01-01T08:40:00.000Z",
+  });
+  assert.equal(result.appointment.id, "appointment-a");
+  assert.equal(result.appointment.durationMinutes, 25);
+  assert.equal(result.appointment.status, "Confirmed");
+  assert.equal(result.check.result, "overlap");
+  assert.deepEqual(f.checkCalls[0].excludeAppointmentIds, ["appointment-a"]);
+  assert.deepEqual(f.writes.map((row) => row.kind), ["update", "event", "audit"]);
+  const audit = f.writes[2].data;
+  assert.equal(audit.action, "time_adjusted");
+  assert.equal((audit.oldValue as { startsAtIso: string }).startsAtIso, "2030-01-01T08:00:00.000Z");
+  assert.equal((audit.newValue as { endsAtIso: string }).endsAtIso, "2030-01-01T08:40:00.000Z");
+  assert.equal(audit.description, "Booked with overlap");
+});
+
+test("adjust-time to another doctor locks both doctors in a fixed order", async () => {
+  const f = adjustFixture();
+  await f.service.adjustTime("appointment-a", {
+    startsAtIso: "2030-01-01T08:00:00.000Z",
+    endsAtIso: "2030-01-01T08:30:00.000Z",
+    providerId: "provider-b",
+  });
+  assert.deepEqual(f.locks, ["provider-a", "provider-b"]);
+  assert.equal(f.writes[0].data.providerId, "provider-b");
+});
+
+test("adjust-time refuses only data errors, billing, finished visits, races and other clinics", async () => {
+  const time = { startsAtIso: "2030-01-01T08:15:00.000Z", endsAtIso: "2030-01-01T08:40:00.000Z" };
+  await assert.rejects(adjustFixture({ status: "Completed" }).service.adjustTime("appointment-a", time), BadRequestException);
+  await assert.rejects(adjustFixture({ invoices: 1 }).service.adjustTime("appointment-a", time), BadRequestException);
+  await assert.rejects(
+    adjustFixture({ changed: 0 }).service.adjustTime("appointment-a", time),
+    (error: unknown) => error instanceof ConflictException && (error.getResponse() as { code?: string }).code === "APPOINTMENT_CHANGED",
+  );
+  await assert.rejects(adjustFixture({ organizationId: "clinic-b" }).service.adjustTime("appointment-a", time), NotFoundException);
+  await assert.rejects(
+    adjustFixture().service.adjustTime("appointment-a", { ...time, endsAtIso: "2030-01-01T08:15:00.000Z" }),
+    BadRequestException,
+  );
+  await assert.rejects(
+    adjustFixture().service.adjustTime("appointment-a", { ...time, expectedUpdatedAtIso: "2029-01-01T00:00:00.000Z" }),
+    ConflictException,
+  );
 });

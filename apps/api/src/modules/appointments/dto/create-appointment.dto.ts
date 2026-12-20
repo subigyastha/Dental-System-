@@ -39,11 +39,18 @@ export class CreateAppointmentDto {
   @IsString()
   startsAtIso!: string;
 
+  /** Preferred: the end time. Length then comes from end − start (doc 64). */
+  @IsOptional()
+  @IsString()
+  endsAtIso?: string;
+
+  /** Older clients send the length instead; it must match the end when both are sent. */
+  @IsOptional()
   @IsInt()
-  @Min(15)
+  @Min(5)
   @Max(1440)
-  @IsDivisibleBy(15)
-  durationMinutes!: number;
+  @IsDivisibleBy(5)
+  durationMinutes?: number;
 
   @IsInt()
   @Min(0)
