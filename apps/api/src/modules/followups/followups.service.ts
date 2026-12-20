@@ -9,11 +9,13 @@ import { assertFollowupActor, canManageFollowup, followupLocationScope } from ".
 import { CreateProcedureReviewDto } from "./create-procedure-review.dto";
 import { adDateKeyInTimeZone, isValidAdDateKey } from "../scheduling/ad-date-key";
 import { FollowupQueueDto, LogFollowupDto, responseLabels } from "./followup-work.dto";
+import { whatsappNumber } from "../communications/whatsapp-number";
 
 const taskSelect = {
   id: true, customerId: true, appointmentId: true, ownerId: true, type: true,
   status: true, dueAt: true, dateOnly: true, summary: true, nextAction: true, updatedAt: true,
-  customer: { select: { fullName: true, phone: true, patientCode: true, archivedAt: true, mergedIntoCustomerId: true } },
+  customer: { select: { fullName: true, phone: true, patientCode: true, archivedAt: true, mergedIntoCustomerId: true,
+    phones: { where: { archivedAt: null }, select: { normalizedValue: true, type: true, isPrimary: true, archivedAt: true } } } },
   appointment: { select: { startsAt: true, locationId: true, providerId: true, customProcedureName: true, provider: { select: { displayName: true } }, services: { select: { service: { select: { name: true } } }, take: 20 } } },
 } satisfies Prisma.FollowUpTaskSelect;
 type WorkTask = Prisma.FollowUpTaskGetPayload<{ select: typeof taskSelect }>;
@@ -22,7 +24,7 @@ function workTask(task: WorkTask, canManage: boolean) {
   return { id: task.id, customerId: task.customerId, appointmentId: task.appointmentId,
     type: task.type, status: task.status, dueAtIso: task.dueAt.toISOString(), dateOnly: task.dateOnly,
     updatedAtIso: task.updatedAt.toISOString(), summary: task.summary, nextAction: task.nextAction,
-    client: { name: task.customer.fullName, phone: task.customer.phone, code: task.customer.patientCode },
+    client: { name: task.customer.fullName, phone: task.customer.phone, code: task.customer.patientCode, whatsappNumber: whatsappNumber(task.customer.phones ?? [], task.customer.phone) },
     visit: task.appointment ? { startsAtIso: task.appointment.startsAt.toISOString(),
       label: task.appointment.customProcedureName || task.appointment.services?.map(item => item.service.name).join(", ") || null, locationId: task.appointment.locationId,
       provider: task.appointment.provider.displayName, providerId: task.appointment.providerId } : null,
@@ -107,7 +109,15 @@ export class FollowupsService {
       ORDER BY "entityId", "createdAt" DESC, "id" DESC
     `) : [];
     const latest = new Map(responses.map(row => [row.entityId, { ...responseValue(row.newValue, row.description), atIso: row.createdAt.toISOString() }]));
-    return { items: page.map(task => ({ ...workTask(task, canManageFollowup(actor, task)), lastResponse: latest.get(task.id) ?? null })),
+    // WhatsApp sends are delivery-only records; staff see them as "sent, waiting for reply".
+    const [sends, clinic] = page.length ? await Promise.all([
+      this.prisma.communicationLog.groupBy({ by: ["followUpTaskId"], where: { organizationId: actor.organizationId, followUpTaskId: { in: page.map(task => task.id) },
+        channel: "whatsapp", direction: "outbound", result: null }, _max: { occurredAt: true } }),
+      this.prisma.organization.findUnique({ where: { id: actor.organizationId }, select: { name: true, phone: true } }),
+    ]) : [[], null];
+    const lastSent = new Map(sends.map(row => [row.followUpTaskId, row._max.occurredAt?.toISOString() ?? null]));
+    return { items: page.map(task => ({ ...workTask(task, canManageFollowup(actor, task)), lastResponse: latest.get(task.id) ?? null, lastWhatsappSentAtIso: lastSent.get(task.id) ?? null })),
+      clinic: clinic ? { name: clinic.name, phone: clinic.phone } : null,
       counts: { attention, upcoming, done, today: todayCount, overdue, future },
       statusCounts: Object.fromEntries(statuses.map((status, index) => [status, statusTotals[index]])),
       total: statusTotals.reduce((sum, count) => sum + count, 0),

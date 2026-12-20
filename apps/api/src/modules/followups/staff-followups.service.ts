@@ -4,7 +4,8 @@ import { AuthService, type AuthSession } from "../auth/auth.service";
 import { assertClinicOperator } from "../auth/authz";
 import { PrismaService } from "../prisma/prisma.service";
 import { assertFollowupActor, canManageFollowup, recallAppointmentLocationScope } from "./followup-access";
-import { FollowupClientsDto, StaffFollowupDto } from "./staff-followup.dto";
+import { FollowupClientsDto, StaffFollowupDto, WHATSAPP_PURPOSES } from "./staff-followup.dto";
+import { whatsappNumber } from "../communications/whatsapp-number";
 import { adDateKeyInTimeZone } from "../scheduling/ad-date-key";
 
 const visitSelect = { id: true, startsAt: true, providerId: true, locationId: true, customProcedureName: true,
@@ -40,6 +41,8 @@ export class StaffFollowupsService {
 
   async save(customerId: string, dto: StaffFollowupDto, authorization?: string) {
     const actor = await this.auth.requireSession(authorization); assertClinicOperator(actor);
+    if (dto.action === "whatsapp_sent") return this.logWhatsappSent(actor, customerId, dto);
+    if (dto.purpose) throw new BadRequestException("A message reason belongs to a WhatsApp send");
     if (!["log", "schedule"].includes(dto.action)) throw new BadRequestException("Choose log or schedule");
     if (!dto.requestId?.trim()) throw new BadRequestException("A save reference is required");
     if (dto.action === "log" && !["reached", "no_answer"].includes(dto.result ?? "")) throw new BadRequestException("Choose whether you spoke to the client");
@@ -119,6 +122,55 @@ export class StaffFollowupsService {
     });
   }
 
+  /**
+   * Records that staff opened a pre-filled WhatsApp message (Stage A: sent from the clinic's Business app).
+   * Delivery only: no result, so it never counts as contact and never changes a follow-up task.
+   */
+  private async logWhatsappSent(actor: AuthSession, customerId: string, dto: StaffFollowupDto) {
+    if (!dto.requestId?.trim()) throw new BadRequestException("A save reference is required");
+    if (!dto.purpose || !(WHATSAPP_PURPOSES as readonly string[]).includes(dto.purpose)) throw new BadRequestException("Choose why the message is being sent");
+    if (dto.result || dto.responseText || dto.dueAtIso || dto.reason || dto.dateOnly !== undefined || dto.occurredAtIso || dto.expectedUpdatedAtIso
+      || (dto.channel && dto.channel !== "whatsapp") || (dto.direction && dto.direction !== "outbound")) throw new BadRequestException("A WhatsApp send carries only its reason and context");
+    return this.prisma.$transaction(async tx => {
+      await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Customer" WHERE "id" = ${customerId} AND "organizationId" = ${actor.organizationId} FOR UPDATE`);
+      const client = await tx.customer.findFirst({ where: { id: customerId, organizationId: actor.organizationId, archivedAt: null, mergedIntoCustomerId: null }, select: { id: true, phone: true } });
+      if (!client) throw new NotFoundException("Active client not found");
+      const scope = recallAppointmentLocationScope(actor);
+      const visit = dto.appointmentId
+        ? await tx.appointment.findFirst({ where: { id: dto.appointmentId, organizationId: actor.organizationId, customerId, ...scope }, select: { id: true, providerId: true, locationId: true } })
+        : await tx.appointment.findFirst({ where: { organizationId: actor.organizationId, customerId, ...scope, status: "Completed", startsAt: { lte: new Date() } },
+          select: { id: true, providerId: true, locationId: true }, orderBy: [{ startsAt: "desc" }, { id: "desc" }] });
+      if (dto.appointmentId && !visit) throw new NotFoundException("Appointment not found");
+      let ownerId = visit?.providerId ?? null;
+      if (dto.taskId) {
+        const task = await tx.followUpTask.findFirst({ where: { id: dto.taskId, customerId, organizationId: actor.organizationId }, select: { id: true, ownerId: true, appointmentId: true } });
+        if (!task) throw new NotFoundException("Follow-up not found");
+        if (dto.appointmentId && task.appointmentId && task.appointmentId !== dto.appointmentId) throw new BadRequestException("This reminder belongs to a different visit");
+        ownerId = ownerId ?? task.ownerId;
+      }
+      assertFollowupActor(actor, { appointment: visit, ownerId });
+      const replay = await tx.communicationLog.findFirst({ where: { organizationId: actor.organizationId, customerId, requestId: dto.requestId },
+        select: { channel: true, purpose: true, appointmentId: true, followUpTaskId: true } });
+      if (replay) {
+        if (replay.channel !== "whatsapp" || replay.purpose !== dto.purpose || replay.appointmentId !== (visit?.id ?? null) || replay.followUpTaskId !== (dto.taskId ?? null)) {
+          throw new ConflictException("This save reference was already used with different details");
+        }
+        return { ok: true };
+      }
+      const phones = await tx.clientPhone.findMany({ where: { organizationId: actor.organizationId, customerId, archivedAt: null },
+        select: { normalizedValue: true, type: true, isPrimary: true, archivedAt: true } });
+      const recipient = whatsappNumber(phones, client.phone);
+      if (!recipient) throw new BadRequestException("This client has no valid mobile number for WhatsApp");
+      const now = new Date();
+      await tx.communicationLog.create({ data: {
+        organizationId: actor.organizationId, customerId, appointmentId: visit?.id ?? null, followUpTaskId: dto.taskId ?? null,
+        channel: "whatsapp", direction: "outbound", source: "manual", purpose: dto.purpose, result: null, responseText: null,
+        summary: "WhatsApp sent", metadata: { recipient }, occurredAt: now, recordedAt: now, recordedByUserId: actor.id, requestId: dto.requestId,
+      }, select: { id: true } });
+      return { ok: true };
+    });
+  }
+
   async clients(query: FollowupClientsDto, authorization?: string) {
     const actor = await this.auth.requireSession(authorization); assertClinicOperator(actor);
     const scope = recallAppointmentLocationScope(actor);
@@ -153,6 +205,7 @@ export class StaffFollowupsService {
     }
     const clients = await this.prisma.customer.findMany({ where: candidateIds ? { AND: [where, { id: { in: candidateIds } }] } : where, take: 26, orderBy: [{ fullName: "asc" }, { id: "asc" }], ...(query.cursor && !candidateIds ? { cursor: { id: query.cursor }, skip: 1 } : {}),
       select: { id: true, fullName: true, phone: true, patientCode: true, archivedAt: true, mergedIntoCustomerId: true,
+        phones: { where: { organizationId: actor.organizationId, archivedAt: null }, select: { normalizedValue: true, type: true, isPrimary: true, archivedAt: true } },
         appointments: { where: { organizationId: actor.organizationId, ...scope, status: "Completed", ...(query.appointmentId ? { id: query.appointmentId } : { startsAt: { lte: now } }) }, select: visitSelect, orderBy: [{ startsAt: "desc" }, { id: "desc" }], take: 1 },
         // Upcoming visit context is fetched separately below; completed visits remain the suggestion source.
         followUpTasks: { where: { organizationId: actor.organizationId, status: { not: "Done" }, ...(Object.keys(scope).length ? { appointment: { is: scope } } : {}) }, orderBy: [{ dueAt: "asc" }, { id: "asc" }], take: 1, select: { dueAt: true, dateOnly: true } },
@@ -170,8 +223,9 @@ export class StaffFollowupsService {
     const latest = new Map(contacts.map(item => [item.customerId, item]));
     const upcoming = page.length ? await this.prisma.appointment.findMany({ where: { organizationId: actor.organizationId, ...scope, customerId: { in: page.map(client => client.id) },
       status: { in: ["Scheduled", "Confirmed", "CheckedIn", "InProgress"] }, startsAt: { gte: now } },
-      distinct: ["customerId"], take: 25, orderBy: [{ startsAt: "asc" }, { id: "asc" }], select: { customerId: true, startsAt: true } }) : [];
-    const returning = new Map(upcoming.map(visit => [visit.customerId, visit.startsAt.toISOString()]));
+      distinct: ["customerId"], take: 25, orderBy: [{ startsAt: "asc" }, { id: "asc" }], select: { id: true, customerId: true, startsAt: true } }) : [];
+    const returning = new Map(upcoming.map(visit => [visit.customerId, visit]));
+    const clinic = await this.prisma.organization.findUnique({ where: { id: actor.organizationId }, select: { name: true, phone: true } });
     const today = new Date(adDateKeyInTimeZone(now) + "T00:00:00+05:45");
     const planned = page.length ? await this.prisma.followUpTask.findMany({ where: { organizationId: actor.organizationId, customerId: { in: page.map(client => client.id) },
       status: { not: "Done" }, ...(Object.keys(scope).length ? { appointment: { is: scope } } : {}),
@@ -183,8 +237,8 @@ export class StaffFollowupsService {
     const history = query.customerId && page.length ? await this.prisma.$queryRaw<Array<{ id: string; description: string | null; createdAt: Date; recordedAt: Date; actor: string | null; newValue: Prisma.JsonObject | null }>>(Prisma.sql`
       WITH history AS (
         SELECT c."id", c."summary" AS "description", c."occurredAt" AS "createdAt", c."recordedAt", c."recordedByUserId" AS "actorId", c."appointmentId",
-          jsonb_build_object('channel',c."channel",'direction',c."direction",'source',c."source",'result',c."result",'responseText',c."responseText",'note',c."metadata"->>'staffNote') AS "newValue"
-        FROM "CommunicationLog" c WHERE c."organizationId" = ${actor.organizationId} AND c."customerId" = ${query.customerId} AND c."purpose" = 'follow_up'
+          jsonb_build_object('channel',c."channel",'direction',c."direction",'source',c."source",'result',c."result",'responseText',c."responseText",'purpose',c."purpose",'note',c."metadata"->>'staffNote') AS "newValue"
+        FROM "CommunicationLog" c WHERE c."organizationId" = ${actor.organizationId} AND c."customerId" = ${query.customerId} AND (c."purpose" = 'follow_up' OR c."channel" = 'whatsapp')
         UNION ALL
         SELECT l."id", l."description", l."createdAt", l."createdAt", l."actorId", l."newValue"->>'appointmentId', l."newValue" FROM "AuditLog" l
         WHERE l."organizationId" = ${actor.organizationId} AND l."entityType" = 'client_contact' AND l."entityId" = ${query.customerId}
@@ -215,15 +269,18 @@ export class StaffFollowupsService {
         lastAttemptAtIso: contact?.lastAttempt?.toISOString() ?? null, lastReachedAtIso: contact?.lastReached?.toISOString() ?? null,
         nextContactAtIso: client.followUpTasks[0]?.dueAt.toISOString() ?? null,
         nextContactDateOnly: client.followUpTasks[0]?.dateOnly ?? null,
-        upcomingVisitAtIso: returning.get(client.id) ?? null,
+        upcomingVisitAtIso: returning.get(client.id)?.startsAt.toISOString() ?? null,
+        upcomingVisitId: returning.get(client.id)?.id ?? null,
+        whatsappNumber: whatsappNumber(client.phones, client.phone),
         upcomingFollowup: plannedTask ? { id: plannedTask.id, appointmentId: plannedTask.appointmentId, dueAtIso: plannedTask.dueAt.toISOString(), dateOnly: plannedTask.dateOnly,
           reason: plannedTask.nextAction, updatedAtIso: plannedTask.updatedAt.toISOString(), canManage: !client.archivedAt && !client.mergedIntoCustomerId && canManageFollowup(actor, plannedTask) } : null,
         canManage: !client.archivedAt && !client.mergedIntoCustomerId && canManageFollowup(actor, { appointment: visit ?? null, ownerId: visit?.providerId ?? null }) };
     }), history: history.map(row => ({ id: row.id, label: row.description, atIso: row.createdAt.toISOString(), actor: row.actor ?? "Former staff",
       channel: row.newValue?.channel ?? null, direction: row.newValue?.direction ?? null, source: row.newValue?.source ?? null, result: row.newValue?.result ?? null,
-      responseText: row.newValue?.responseText ?? null, recordedAtIso: row.recordedAt.toISOString(),
+      responseText: row.newValue?.responseText ?? null, purpose: row.newValue?.purpose ?? null, recordedAtIso: row.recordedAt.toISOString(),
       note: row.newValue?.note ?? null,
       dueAtIso: row.newValue?.dueAtIso ?? row.newValue?.nextContactAtIso ?? (row.newValue?.payload && typeof row.newValue.payload === "object" ? (row.newValue.payload as Prisma.JsonObject).dueAtIso : null) })),
+      clinic: { name: clinic?.name ?? "", phone: clinic?.phone ?? null },
       page: { hasMore: clients.length > 25, nextCursor: clients.length > 25 ? page.at(-1)!.id : null } };
   }
 }
