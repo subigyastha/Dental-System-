@@ -16,7 +16,7 @@ test("Super Admins are routed to the isolated platform workspace", () => {
   assert.equal(isPlatformOnlyUser(user), true);
 });
 
-test("clinic users retain their clinic-specific signed-in destinations", () => {
-  assert.equal(signedInRoute({ ...baseUser, role: "Owner" }), "/dashboard");
-  assert.equal(signedInRoute({ ...baseUser, role: "Provider", providerId: "provider-1" }), "/my-schedule");
+test("every clinic user starts on Today", () => {
+  assert.equal(signedInRoute({ ...baseUser, role: "Owner" }), "/today");
+  assert.equal(signedInRoute({ ...baseUser, role: "Provider", providerId: "provider-1" }), "/today");
 });

@@ -6,11 +6,8 @@ import {
   isPathEnabled,
   moduleForPath,
   resolveModuleSwitches,
-  workspaceHomeRoute,
+  WORKSPACE_HOME_ROUTE,
 } from "./module-switches";
-
-const admin = { role: "Admin" as const, providerId: undefined };
-const provider = { role: "Provider" as const, providerId: "provider-1" };
 
 test("missing switches are treated as on (older API or existing clinics)", () => {
   const modules = resolveModuleSwitches(undefined);
@@ -28,16 +25,12 @@ test("routes map to their module", () => {
   assert.equal(moduleForPath("/clients"), null);
 });
 
-test("a hidden route redirects to the home screen", () => {
+test("a hidden route redirects to Today", () => {
   const modules = resolveModuleSwitches({ finance: false, my_schedule: false });
   assert.equal(isPathEnabled("/billing", modules), false);
-  assert.equal(hiddenRouteRedirect("/billing", admin, modules), "/dashboard");
-  assert.equal(hiddenRouteRedirect("/clients", admin, modules), null);
-  assert.equal(hiddenRouteRedirect("/my-schedule", provider, modules), "/reservations");
-});
-
-test("providers land on My schedule only while that module is on", () => {
-  assert.equal(workspaceHomeRoute(provider, resolveModuleSwitches({})), "/my-schedule");
-  assert.equal(workspaceHomeRoute(provider, resolveModuleSwitches({ my_schedule: false })), "/reservations");
-  assert.equal(workspaceHomeRoute(admin, resolveModuleSwitches({})), "/dashboard");
+  assert.equal(hiddenRouteRedirect("/billing", modules), "/today");
+  assert.equal(hiddenRouteRedirect("/clients", modules), null);
+  assert.equal(hiddenRouteRedirect("/my-schedule", modules), "/today");
+  assert.equal(hiddenRouteRedirect("/today", modules), null);
+  assert.equal(WORKSPACE_HOME_ROUTE, "/today");
 });

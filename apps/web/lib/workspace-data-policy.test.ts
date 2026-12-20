@@ -57,6 +57,7 @@ test("schedule screens use their bounded schedule bootstrap", () => {
     "/my-schedule/",
     "/reservations",
     "/reservations?view=week",
+    "/today",
   ]) {
     assert.equal(workspaceDataPolicy(pathname), "schedule-bootstrap");
     assert.equal(requiresCompatibilityBootstrap(pathname), false);
