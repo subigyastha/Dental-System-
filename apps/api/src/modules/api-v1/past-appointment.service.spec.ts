@@ -7,6 +7,8 @@ import {
   ForbiddenException,
 } from "@nestjs/common";
 
+import { OVERLAP_STATUSES, PAST_OVERLAP_STATUSES } from "../scheduling/booking-time";
+import { evaluateStaffBooking } from "../scheduling/staff-booking-check";
 import type { LogPastAppointmentDto } from "./dto/log-past-appointment.dto";
 import { PastAppointmentService } from "./past-appointment.service";
 
@@ -123,7 +125,36 @@ function fixture(options?: {
     $transaction: async (operation: (transaction: typeof tx) => Promise<unknown>) =>
       operation(tx),
   };
+  const checkCalls: Array<Record<string, unknown>> = [];
+  // Real overlap evaluation over the fixture's rows (doc 64 §5.9).
   const scheduling = {
+    checkStaffBooking: async (params: {
+      startsAt: Date; endsAt: Date; dateKey: string; providerId: string;
+      locationId?: string; clientId?: string; countCompleted?: boolean; now?: Date;
+    }) => {
+      events.push("overlap-check");
+      checkCalls.push(params);
+      const statuses: string[] = params.countCompleted ? PAST_OVERLAP_STATUSES : OVERLAP_STATUSES;
+      return evaluateStaffBooking({
+        ...params,
+        bufferMinutes: 0,
+        now: params.now ?? now,
+        context: { providerName: "Dr. A", availability: [], recurringBlocks: [], blockedTimes: [] },
+        visits: (options?.appointments ?? [])
+          .map((row, index) => ({
+            id: `existing-${index}`,
+            status: (row.status ?? "Scheduled") as never,
+            locationId: "location-a",
+            customerId: "client-b",
+            customer: { fullName: "Other", patientCode: `M${index}` },
+            ...row,
+          }))
+          .filter((row) => statuses.includes(row.status)) as never,
+        clientVisitsElsewhere: [],
+        foreignHolds: [],
+        canSeeLocation: () => true,
+      });
+    },
     invalidateAppointmentPlanning: () => events.push("cache-invalidate"),
   };
   return {
@@ -132,6 +163,7 @@ function fixture(options?: {
     audits,
     workflow,
     appointmentQueries,
+    checkCalls,
     service: new PastAppointmentService(
       prisma as never,
       { requireSession: async () => options?.session ?? actor } as never,
@@ -218,12 +250,31 @@ test("a start beyond the past limit is refused", async () => {
   assert.equal(appointmentWrites.length, 0);
 });
 
-test("an overlapping completed visit or buffer blocks the log", async () => {
+test("an overlapping completed visit is saved and reported, not refused (owner Q5)", async () => {
   const start = new Date(hoursAgo(3));
-  const { service, appointmentWrites, appointmentQueries } = fixture({
+  const { service, appointmentWrites, checkCalls, audits } = fixture({
     appointments: [
       {
-        // Ends 5 minutes before, but its 10-minute buffer reaches into the new visit.
+        startsAt: new Date(start.getTime() - 10 * 60_000),
+        endsAt: new Date(start.getTime() + 20 * 60_000),
+        bufferMinutes: 10,
+        status: "Completed",
+      },
+    ],
+  });
+  const result = await service.log(baseDto(), key, actor as never);
+  assert.equal(appointmentWrites.length, 1);
+  assert.equal(checkCalls[0].countCompleted, true);
+  assert.equal(result.check?.result, "overlap");
+  assert.equal(result.check?.overlaps[0].overlapMinutes, 20);
+  assert.ok(audits.some((entry) => String(entry.description).includes("booked with overlap")));
+});
+
+test("a buffer reaching into the logged visit is a cleanup-only overlap", async () => {
+  const start = new Date(hoursAgo(3));
+  const { service } = fixture({
+    appointments: [
+      {
         startsAt: new Date(start.getTime() - 35 * 60_000),
         endsAt: new Date(start.getTime() - 5 * 60_000),
         bufferMinutes: 10,
@@ -231,18 +282,13 @@ test("an overlapping completed visit or buffer blocks the log", async () => {
       },
     ],
   });
-  await assert.rejects(
-    service.log(baseDto(), key, actor as never),
-    (error: unknown) =>
-      error instanceof ConflictException &&
-      (error.getResponse() as { code: string }).code === "SLOT_UNAVAILABLE",
-  );
-  assert.equal(appointmentWrites.length, 0);
-  const where = (appointmentQueries[0] as { where: { status: { notIn: string[] } } }).where;
-  assert.deepEqual(where.status.notIn, ["Cancelled", "Rescheduled"]);
+  const result = await service.log(baseDto(), key, actor as never);
+  // The fixture doctor has no hours that day, so "outside hours" outranks it.
+  assert.equal(result.check?.flags.cleanupOnly, true);
+  assert.equal(result.check?.overlaps[0].cleanupOnly, true);
 });
 
-test("a back-to-back visit without buffer overlap is allowed", async () => {
+test("a back-to-back visit without buffer overlap is not an overlap", async () => {
   const start = new Date(hoursAgo(3));
   const { service } = fixture({
     appointments: [
@@ -255,6 +301,31 @@ test("a back-to-back visit without buffer overlap is allowed", async () => {
   });
   const result = await service.log(baseDto(), key, actor as never);
   assert.equal(result.appointment.status, "Completed");
+  assert.deepEqual(result.check?.overlaps, []);
+});
+
+test("cancelled and no-show visits never count as overlaps", async () => {
+  const start = new Date(hoursAgo(3));
+  const { service } = fixture({
+    appointments: [
+      { startsAt: start, endsAt: new Date(start.getTime() + 30 * 60_000), bufferMinutes: 0, status: "Cancelled" },
+      { startsAt: start, endsAt: new Date(start.getTime() + 30 * 60_000), bufferMinutes: 0, status: "NoShow" },
+    ],
+  });
+  const result = await service.log(baseDto(), key, actor as never);
+  assert.deepEqual(result.check?.overlaps, []);
+});
+
+test("a past log can send an end time instead of a length", async () => {
+  const start = new Date(hoursAgo(3));
+  const { service, appointmentWrites } = fixture();
+  const result = await service.log(
+    baseDto({ durationMinutes: undefined, endsAtIso: new Date(start.getTime() + 25 * 60_000).toISOString() }),
+    key,
+    actor as never,
+  );
+  assert.equal(result.appointment.durationMinutes, 25);
+  assert.equal(appointmentWrites[0].durationMinutes, 25);
 });
 
 test("the same request id replays the same appointment without a second write", async () => {

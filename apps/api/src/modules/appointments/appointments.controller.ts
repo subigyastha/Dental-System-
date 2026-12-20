@@ -20,6 +20,7 @@ import { ListWeekSummariesDto } from "./dto/list-week-summaries.dto";
 import { UpdateAppointmentDto } from "./dto/update-appointment.dto";
 import { AppointmentLifecycleCommandDto } from "./dto/appointment-lifecycle-command.dto";
 import { RescheduleAppointmentDto } from "./dto/reschedule-appointment.dto";
+import { AdjustAppointmentTimeDto } from "./dto/adjust-appointment-time.dto";
 
 @Controller("appointments")
 export class AppointmentsController {
@@ -131,6 +132,15 @@ export class AppointmentsController {
     @ServiceSession() authorization?: string,
   ) {
     return this.appointments.noShow(id, dto.reason, authorization);
+  }
+
+  @Post(":id/adjust-time")
+  adjustTime(
+    @Param("id") id: string,
+    @Body() dto: AdjustAppointmentTimeDto,
+    @ServiceSession() authorization?: string,
+  ) {
+    return this.appointments.adjustTime(id, dto, authorization);
   }
 
   @Post(":id/reschedule")

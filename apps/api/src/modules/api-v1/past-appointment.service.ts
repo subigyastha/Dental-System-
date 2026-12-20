@@ -15,7 +15,10 @@ import {
   type AuthSession,
   type AuthSessionReference,
 } from "../auth/auth.service";
-import { assertBookingActor } from "../auth/authz";
+import { assertBookingActor, canSeeLocationDetails } from "../auth/authz";
+import { bookingFlags } from "../scheduling/booking-audit";
+import { normalizeStaffBookingTime } from "../scheduling/booking-time";
+import type { StaffBookingCheck } from "../scheduling/staff-booking-check";
 import { PrismaService } from "../prisma/prisma.service";
 import { SchedulingService } from "../scheduling/scheduling.service";
 import { assertBookingProcedure } from "./dto/booking-procedure.dto";
@@ -25,15 +28,11 @@ import {
   type PastAppointmentOutcome,
 } from "./dto/log-past-appointment.dto";
 import {
-  NON_OCCUPYING_STATUSES,
   PAST_BOOKING_LIMIT_DAYS,
-  overlaps,
   pastBookingEarliestStart,
 } from "./past-booking";
 
 const MAX_SERIALIZATION_ATTEMPTS = 3;
-// Longest appointment (24 h) plus a generous buffer, for the overlap scan.
-const OVERLAP_LOOKBACK_MS = (1440 + 240) * 60_000;
 
 export type PastAppointmentResponse = {
   logId: string;
@@ -50,13 +49,14 @@ export type PastAppointmentResponse = {
     loggedByUserId: string;
   };
   client: { id: string; name: string; clientCode: string | null };
+  /** What the log overlapped when saved; null for a cancelled outcome. */
+  check: Omit<StaffBookingCheck, "suggestions" | "dayBlocks"> | null;
   replayed: boolean;
 };
 
 /**
- * Records an appointment whose time already passed. It never uses a hold:
- * nobody can book a passed time, so the Provider row lock plus an overlap
- * check against every occupying status is the whole reservation.
+ * Records an appointment whose time already passed. It never uses a hold.
+ * Overlaps (completed visits included) are saved and reported, not refused.
  */
 @Injectable()
 export class PastAppointmentService {
@@ -149,7 +149,8 @@ export class PastAppointmentService {
 
     await this.lockProvider(tx, actor.organizationId, dto.providerId);
     const now = await this.databaseNow(tx);
-    const startsAt = new Date(dto.startsAtIso);
+    const time = normalizeStaffBookingTime(dto);
+    const startsAt = time.startsAt;
     if (startsAt > now) {
       throw this.conflict(
         "PAST_TIME_REQUIRED",
@@ -196,13 +197,31 @@ export class PastAppointmentService {
       }
     }
 
-    const durationMinutes = dto.durationMinutes as number;
+    const durationMinutes = time.durationMinutes;
     const bufferMinutes = 0;
-    const endsAt = new Date(startsAt.getTime() + durationMinutes * 60_000);
-    // A cancelled visit never occupied the Provider, so it cannot clash.
-    if (dto.outcome !== "Cancelled") {
-      await this.assertProviderFree(tx, actor.organizationId, dto.providerId, startsAt, endsAt, now);
-    }
+    const endsAt = time.endsAt;
+    // Inform, don't block (doc 64 §5.9): overlaps are saved and reported.
+    // Completed visits count for past times (owner Q5). A cancelled visit
+    // never occupied the doctor, so it is not checked.
+    const check = dto.outcome === "Cancelled"
+      ? null
+      : await this.scheduling.checkStaffBooking(
+          {
+            organizationId: actor.organizationId,
+            locationId: dto.locationId,
+            providerId: dto.providerId,
+            startsAt,
+            endsAt,
+            dateKey: time.dateKey,
+            clientId: client.id,
+            serviceId: dto.serviceId,
+            countCompleted: true,
+            excludeHoldsOfUserId: actor.id,
+            now,
+            canSeeLocation: (locationId) => canSeeLocationDetails(actor, locationId),
+          },
+          tx,
+        );
 
     const reason = dto.reason?.trim() || null;
     const notes = dto.notes?.trim() || null;
@@ -257,9 +276,13 @@ export class PastAppointmentService {
           customProcedureName: dto.customProcedureName?.trim() ?? null,
           customerId: client.id,
           startsAtIso: startsAt.toISOString(),
+          endsAtIso: endsAt.toISOString(),
           durationMinutes,
+          bookingFlags: check ? bookingFlags(check) : null,
         },
-        description: "Appointment logged after the fact",
+        description: check?.flags.overlap
+          ? "Appointment logged after the fact; booked with overlap"
+          : "Appointment logged after the fact",
       },
     });
 
@@ -279,6 +302,16 @@ export class PastAppointmentService {
         loggedByUserId: actor.id,
       },
       client: { id: client.id, name: client.fullName, clientCode: client.patientCode },
+      check: check
+        ? {
+            result: check.result,
+            interval: check.interval,
+            flags: check.flags,
+            overlaps: check.overlaps,
+            warnings: check.warnings,
+            checkedAtIso: check.checkedAtIso,
+          }
+        : null,
       replayed: false,
     };
     // The booking receipt table already gives per-actor idempotency keys.
@@ -298,57 +331,10 @@ export class PastAppointmentService {
     return response;
   }
 
-  private async assertProviderFree(
-    tx: Prisma.TransactionClient,
-    organizationId: string,
-    providerId: string,
-    startsAt: Date,
-    endsAt: Date,
-    now: Date,
-  ) {
-    const appointments = await tx.appointment.findMany({
-      where: {
-        organizationId,
-        providerId,
-        status: { notIn: NON_OCCUPYING_STATUSES },
-        startsAt: {
-          gte: new Date(startsAt.getTime() - OVERLAP_LOOKBACK_MS),
-          lt: endsAt,
-        },
-      },
-      select: { startsAt: true, endsAt: true, bufferMinutes: true },
-    });
-    const holds = await tx.bookingSlotHold.findMany({
-      where: {
-        organizationId,
-        providerId,
-        releasedAt: null,
-        consumedAt: null,
-        expiresAt: { gt: now },
-        startsAt: { lt: endsAt },
-      },
-      select: { startsAt: true, endsAt: true, bufferMinutes: true },
-    });
-    const busy = [...appointments, ...holds].some((item) =>
-      overlaps(
-        startsAt,
-        endsAt,
-        item.startsAt,
-        new Date(item.endsAt.getTime() + item.bufferMinutes * 60_000),
-      ),
-    );
-    if (busy) {
-      throw this.conflict(
-        "SLOT_UNAVAILABLE",
-        "The Provider already has an appointment at that time.",
-      );
-    }
-  }
-
   private assertInput(dto: LogPastAppointmentDto) {
     assertBookingProcedure(dto);
-    if (dto.durationMinutes === undefined) {
-      throw this.invalid("Duration is required.");
+    if (dto.durationMinutes === undefined && !dto.endsAtIso) {
+      throw this.invalid("End time is required.");
     }
     if (!pastAppointmentOutcomes.includes(dto.outcome)) {
       throw this.invalid("Choose what happened: Completed, Cancelled or No-show.");
@@ -373,8 +359,10 @@ export class PastAppointmentService {
           providerId: dto.providerId,
           serviceId: dto.serviceId,
           customProcedureName: dto.customProcedureName?.trim(),
-          durationMinutes: dto.durationMinutes,
           startsAtIso: new Date(dto.startsAtIso).toISOString(),
+          endsAtIso: dto.endsAtIso
+            ? new Date(dto.endsAtIso).toISOString()
+            : new Date(new Date(dto.startsAtIso).getTime() + (dto.durationMinutes ?? 0) * 60_000).toISOString(),
           outcome: dto.outcome,
           reason: dto.reason?.trim() || undefined,
           notes: dto.notes?.trim() || undefined,

@@ -83,6 +83,22 @@ Read this first when continuing. Details: [60 plan](60-next-round-plan.md), [61 
   - D3: Book button wording instead of a confirm step (recommended yes).
   - D4: "Overlaps today" on Today and Overlap marks on the schedule (recommended yes).
 
+**Owner answers on doc 64 (2026-12-20):**
+
+1. **Q1:** remove the database "never double-book" rule for staff bookings (D1). Future online bookings go through the Requests inbox and keep the strict rules (D2).
+2. **Q2: No walk-in grace window.** Add no extra time-based rules. A start in the past always uses the past-booking flow.
+3. **Q3:** one-tap time fixes change the visit in place, recorded in the audit log. A client asking to move still uses reschedule with a reason.
+4. **Q4:** follow doc 64's recommendation on the unused `allowOverlaps` setting.
+5. **Q5:** when logging a past booking, a completed visit at that time counts as an overlap.
+
+**Visit statuses simplified:**
+
+- **Staff see only Booked → Confirmed → Completed.**
+  - Check in and In progress are removed from the screens and the flow.
+  - Completed is reachable straight from Booked or Confirmed.
+- **Cancelled and No-show stay as ways out,** with a reason and "What next?". This is assumed; confirm with the owner.
+- Existing Checked in / In progress records are shown as Confirmed. The database values stay for old data.
+
 ## 3. Next work (two sessions)
 
 ### Backend session: data model first

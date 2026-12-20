@@ -39,6 +39,7 @@ export function v1ErrorBody(exception: unknown, requestId?: string): { status: n
     403: "forbidden",
     404: "not_found",
     409: "conflict",
+    422: "validation_error",
     429: "rate_limited",
   };
   const reason =
