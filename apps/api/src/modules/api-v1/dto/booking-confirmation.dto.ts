@@ -67,6 +67,11 @@ export class ConfirmBookingDto extends BookingProcedureDto {
   @IsISO8601()
   startsAtIso!: string;
 
+  /** The end time (doc 64). Older clients may send durationMinutes instead. */
+  @IsOptional()
+  @IsISO8601()
+  endsAtIso?: string;
+
   @IsIn(["Low", "Normal", "High", "Urgent"])
   priority!: "Low" | "Normal" | "High" | "Urgent";
 
@@ -74,6 +79,7 @@ export class ConfirmBookingDto extends BookingProcedureDto {
   @IsString()
   notes?: string;
 
+  /** Deprecated for staff: an own hold is tidied up, never required (doc 64 §3). */
   @IsOptional()
   @IsString()
   holdId?: string;

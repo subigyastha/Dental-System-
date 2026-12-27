@@ -13,7 +13,8 @@ const minimalBootstrapRouteRoots = [
   "/staff",
   "/settings",
 ] as const;
-const scheduleBootstrapRouteRoots = ["/reservations", "/my-schedule"] as const;
+// Today opens the appointment drawer and its edit form, which need the provider and service lists.
+const scheduleBootstrapRouteRoots = ["/reservations", "/my-schedule", "/today"] as const;
 
 function normalizePathname(pathname: string) {
   const pathOnly = pathname.split(/[?#]/, 1)[0]?.trim() || "/";

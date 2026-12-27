@@ -19,6 +19,20 @@ import {
 import { PrismaService } from "../prisma/prisma.service";
 import { isValidAdDateKey } from "./ad-date-key";
 import { ScheduleCacheService } from "./schedule-cache.service";
+import {
+  busyMinutes,
+  displayAppointmentStatus,
+  findOverlaps,
+  OVERLAP_STATUSES,
+  PAST_OVERLAP_STATUSES,
+  roundUpToStep,
+} from "./booking-time";
+import {
+  containingWindow,
+  evaluateStaffBooking,
+  isFreeInsideHours,
+  type StaffBookingCheck,
+} from "./staff-booking-check";
 
 const blockingStatuses: AppointmentStatus[] = [
   "Scheduled",
@@ -127,10 +141,24 @@ type ScheduleGridResult = {
         serviceName: string;
         status: AppointmentStatus;
         communicationState?: string;
+        overlapsWith?: string[];
       };
+      /** Every visit in this cell; more than one when visits overlap (doc 64 §5.8). */
+      appointments?: GridCellAppointment[];
       cancelledSummary?: { customerName: string; reason: string };
     }>;
   }>;
+};
+
+type GridCellAppointment = {
+  appointmentId: string;
+  startsAtIso: string;
+  endsAtIso: string;
+  customerName: string;
+  serviceName: string;
+  status: AppointmentStatus;
+  communicationState?: string;
+  overlapsWith: string[];
 };
 
 type ProviderSlotsResult = {
@@ -295,7 +323,7 @@ export class SchedulingService {
       transactionClient,
     ) : { durationMinutes: params.durationMinutes!, serviceBufferMinutes: 0 };
     // Staff may override the service preset; its eligibility and buffer still apply.
-    const durationMinutes = params.durationMinutes ?? Math.ceil(timing.durationMinutes / 15) * 15;
+    const durationMinutes = params.durationMinutes ?? roundUpToStep(timing.durationMinutes);
     const scheduleContext = await this.getProviderScheduleContext(
       {
         organizationId: params.organizationId,
@@ -385,7 +413,7 @@ export class SchedulingService {
         providerId: params.providerId,
         dateKey: params.dateKey,
         durationMinutes:
-          params.durationMinutes ?? (timing ? Math.ceil(timing.durationMinutes / 15) * 15 : STANDARD_SLOT_MINUTES),
+          params.durationMinutes ?? (timing ? roundUpToStep(timing.durationMinutes) : STANDARD_SLOT_MINUTES),
         bufferMinutes: timing?.serviceBufferMinutes ?? 0,
         slots: [] as Array<{
           startsAtIso: string;
@@ -403,7 +431,7 @@ export class SchedulingService {
       dateKey: string;
     }> = [];
     const requestedDurationMinutes =
-      params.durationMinutes ?? (timing ? Math.ceil(timing.durationMinutes / 15) * 15 : STANDARD_SLOT_MINUTES);
+      params.durationMinutes ?? (timing ? roundUpToStep(timing.durationMinutes) : STANDARD_SLOT_MINUTES);
 
     for (const window of scheduleContext.availability) {
       const slotStepMinutes = configuration.slotStartIntervalMinutes;
@@ -713,7 +741,10 @@ export class SchedulingService {
           "FollowUpRequired",
         ].map((status) => [
           status,
-          dayAppointments.filter((appointment) => appointment.status === status).length,
+          // Check-in and In progress are no longer used; old rows count as Confirmed.
+          dayAppointments.filter(
+            (appointment) => displayAppointmentStatus(appointment.status) === status,
+          ).length,
         ]),
       );
       const dayOfWeek = new Date(`${dateKey}T12:00:00+05:45`).getUTCDay();
@@ -740,9 +771,17 @@ export class SchedulingService {
             0,
           );
         const openCapacityMinutes = Math.max(capacityMinutes - blockedMinutes, 0);
-        const bookedMinutes = providerAppointments.reduce(
-          (sum, appointment) => sum + appointment.durationMinutes + appointment.bufferMinutes,
-          0,
+        // Busy time is the union of visits, so overlapping visits count once.
+        const bookedMinutes = busyMinutes(
+          providerAppointments
+            .filter((appointment) => PAST_OVERLAP_STATUSES.includes(appointment.status))
+            .map((appointment) => ({
+              start: appointment.startsAt.getTime() / 60_000,
+              end:
+                appointment.startsAt.getTime() / 60_000 +
+                appointment.durationMinutes +
+                appointment.bufferMinutes,
+            })),
         );
         const loadPercent =
           openCapacityMinutes > 0
@@ -879,11 +918,28 @@ export class SchedulingService {
             serviceName: string;
             status: AppointmentStatus;
             communicationState?: string;
+            overlapsWith?: string[];
           };
+          appointments?: GridCellAppointment[];
           cancelledSummary?: { customerName: string; reason: string };
         }> = [];
 
         const providerAppointments = appointmentsByProvider.get(providerId) ?? [];
+        const activeAppointments = providerAppointments.filter((item) =>
+          blockingStatuses.includes(item.status),
+        );
+        const overlapsById = new Map(
+          activeAppointments.map((item) => [
+            item.id,
+            findOverlaps(item, activeAppointments.filter((other) => other.id !== item.id))
+              .filter((finding) => !finding.cleanupOnly)
+              .map((finding) => finding.visit.id),
+          ]),
+        );
+        const serviceNameOf = (item: (typeof providerAppointments)[number]) =>
+          item.customProcedureName ||
+          item.services.map((entry) => entry.service.name).join(", ") ||
+          "Service";
 
         const gridStarts = inputTimeToMinutes(configuration.businessDayStartsAt);
         const gridEnds = inputTimeToMinutes(configuration.businessDayEndsAt);
@@ -909,13 +965,16 @@ export class SchedulingService {
           const slotStart = new Date(startTime).getTime();
           // Half-open intervals cover every overlapping cell (including off-grid
           // bookings), while an exact end boundary stays available.
-          const appointment = providerAppointments.find((item) =>
-            blockingStatuses.includes(item.status) &&
+          const cellAppointments = activeAppointments.filter((item) =>
             slotStart + slotStepMinutes * 60_000 > item.startsAt.getTime() &&
             slotStart < item.endsAt.getTime() + item.bufferMinutes * 60_000,
           );
+          const appointment = cellAppointments[0];
 
           if (appointment) {
+            const visibleAppointments = cellAppointments.filter((item) =>
+              !params.locationId || item.locationId === params.locationId,
+            );
             const canShowDetails =
               !params.locationId || appointment.locationId === params.locationId;
             daySlots.push({
@@ -930,12 +989,25 @@ export class SchedulingService {
                     appointmentSummary: {
                       customerName: appointment.customer.fullName,
                       serviceName:
-                        appointment.customProcedureName ||
-                        appointment.services.map((entry) => entry.service.name).join(", ") ||
-                        "Service",
-                      status: appointment.status,
+                        serviceNameOf(appointment),
+                      status: displayAppointmentStatus(appointment.status),
                       communicationState: appointment.communicationState,
+                      overlapsWith: overlapsById.get(appointment.id) ?? [],
                     },
+                  }
+                : {}),
+              ...(visibleAppointments.length
+                ? {
+                    appointments: visibleAppointments.map((item) => ({
+                      appointmentId: item.id,
+                      startsAtIso: item.startsAt.toISOString(),
+                      endsAtIso: item.endsAt.toISOString(),
+                      customerName: item.customer.fullName,
+                      serviceName: serviceNameOf(item),
+                      status: displayAppointmentStatus(item.status),
+                      communicationState: item.communicationState,
+                      overlapsWith: overlapsById.get(item.id) ?? [],
+                    })),
                   }
                 : {}),
             });
@@ -1008,6 +1080,266 @@ export class SchedulingService {
 
     this.cache.set(cacheKey, response);
     return response;
+  }
+
+  /**
+   * Inform, don't block (doc 64): loads the doctor's day and reports overlaps,
+   * hours warnings and fixes for a staff booking. Refuses only data errors
+   * (unknown or inactive doctor, a service the doctor does not offer). Pass the
+   * booking transaction so the report matches what was saved under the lock.
+   */
+  async checkStaffBooking(
+    params: {
+      organizationId: string;
+      locationId?: string;
+      providerId: string;
+      startsAt: Date;
+      endsAt: Date;
+      dateKey: string;
+      clientId?: string;
+      serviceId?: string;
+      minimumBufferMinutes?: number;
+      excludeAppointmentIds?: string[];
+      countCompleted?: boolean;
+      excludeHoldsOfUserId?: string;
+      now?: Date;
+      include?: { suggestions?: boolean; dayBlocks?: boolean };
+      canSeeLocation?: (locationId: string | null) => boolean;
+    },
+    transactionClient?: Prisma.TransactionClient,
+  ): Promise<StaffBookingCheck> {
+    const db = transactionClient ?? this.prisma;
+    const now = params.now ?? new Date();
+    const contexts = await this.getProviderScheduleContexts(
+      {
+        organizationId: params.organizationId,
+        providerIds: [params.providerId],
+        dateKey: params.dateKey,
+        locationId: params.locationId,
+        includeConflicts: false,
+      },
+      transactionClient,
+    );
+    const context = contexts.get(params.providerId);
+    if (!context?.providerExists) {
+      throw new NotFoundException({ code: "NOT_FOUND", message: "Doctor not found." });
+    }
+    if (!context.providerIsBookable) {
+      throw new ConflictException({ code: "PROVIDER_UNAVAILABLE", message: "This doctor is inactive and cannot be booked." });
+    }
+    let serviceBufferMinutes = 0;
+    if (params.serviceId) {
+      try {
+        serviceBufferMinutes = (await this.getServiceTiming({
+          organizationId: params.organizationId,
+          providerId: params.providerId,
+          locationId: params.locationId,
+          serviceIds: [params.serviceId],
+        }, transactionClient)).serviceBufferMinutes;
+      } catch (error) {
+        if (error instanceof ConflictException) {
+          throw new ConflictException({ code: "SERVICE_NOT_OFFERED", message: "This doctor does not offer the selected procedure here." });
+        }
+        if (error instanceof BadRequestException) {
+          throw new BadRequestException({ code: "INVALID_INPUT", message: "The selected procedure is invalid or inactive." });
+        }
+        throw error;
+      }
+    }
+    const window = containingWindow(params.dateKey, context.availability, params.startsAt, params.endsAt);
+    const settings = window ? null : await db.organizationSetting.findUnique({
+      where: { organizationId: params.organizationId },
+      select: { defaultBufferMinutes: true },
+    });
+    const bufferMinutes = Math.max(
+      window?.bufferMinutes ?? settings?.defaultBufferMinutes ?? 0,
+      serviceBufferMinutes,
+      params.minimumBufferMinutes ?? 0,
+    );
+
+    const dayRange = getNepalDayRangeFromDateKey(params.dateKey);
+    const statuses = params.countCompleted ? PAST_OVERLAP_STATUSES : OVERLAP_STATUSES;
+    const exclude = params.excludeAppointmentIds?.filter(Boolean) ?? [];
+    const visitSelect = {
+      id: true,
+      startsAt: true,
+      endsAt: true,
+      bufferMinutes: true,
+      status: true,
+      locationId: true,
+      customerId: true,
+      providerId: true,
+      customer: { select: { fullName: true, patientCode: true } },
+    } as const;
+    // Lookback covers a visit of up to 24 h plus cleanup that started yesterday.
+    const lookback = new Date(dayRange.startsAt.getTime() - 26 * 60 * 60_000);
+    const reservedEnd = new Date(params.endsAt.getTime() + bufferMinutes * 60_000);
+    const upper = reservedEnd > dayRange.endsAt ? reservedEnd : dayRange.endsAt;
+    const [visits, clientVisits, holds] = await Promise.all([
+      db.appointment.findMany({
+        where: {
+          organizationId: params.organizationId,
+          providerId: params.providerId,
+          status: { in: statuses },
+          ...(exclude.length ? { id: { notIn: exclude } } : {}),
+          startsAt: { gte: lookback, lt: upper },
+        },
+        select: visitSelect,
+        orderBy: { startsAt: "asc" },
+      }),
+      params.clientId
+        ? db.appointment.findMany({
+            where: {
+              organizationId: params.organizationId,
+              customerId: params.clientId,
+              providerId: { not: params.providerId },
+              status: { in: statuses },
+              ...(exclude.length ? { id: { notIn: exclude } } : {}),
+              startsAt: { gte: lookback, lt: params.endsAt },
+              endsAt: { gt: params.startsAt },
+            },
+            select: { ...visitSelect, provider: { select: { displayName: true } } },
+          })
+        : Promise.resolve([]),
+      db.bookingSlotHold.findMany({
+        where: {
+          organizationId: params.organizationId,
+          providerId: params.providerId,
+          releasedAt: null,
+          consumedAt: null,
+          expiresAt: { gt: now },
+          startsAt: { lt: reservedEnd },
+          ...(params.excludeHoldsOfUserId ? { createdByUserId: { not: params.excludeHoldsOfUserId } } : {}),
+        },
+        select: { startsAt: true, endsAt: true, bufferMinutes: true },
+      }),
+    ]);
+    const dayVisits = visits.filter((visit) =>
+      new Date(visit.endsAt.getTime() + visit.bufferMinutes * 60_000) > dayRange.startsAt ||
+      visit.startsAt >= dayRange.startsAt,
+    );
+
+    const check = evaluateStaffBooking({
+      dateKey: params.dateKey,
+      providerId: params.providerId,
+      locationId: params.locationId,
+      clientId: params.clientId,
+      startsAt: params.startsAt,
+      endsAt: params.endsAt,
+      bufferMinutes,
+      now,
+      context,
+      visits: dayVisits,
+      clientVisitsElsewhere: clientVisits.map((visit) => ({
+        ...visit,
+        providerName: visit.provider.displayName,
+      })),
+      foreignHolds: holds,
+      canSeeLocation: params.canSeeLocation ?? (() => true),
+      include: params.include,
+    });
+
+    if (params.include?.suggestions && check.result !== "free" && check.suggestions) {
+      const others = await this.otherFreeProviders(params, bufferMinutes, transactionClient);
+      for (const other of others) {
+        if (check.suggestions.length >= 4) break;
+        check.suggestions.push({
+          kind: "other_provider",
+          label: `${other.name} is free`,
+          providerId: other.id,
+          startsAtIso: params.startsAt.toISOString(),
+          endsAtIso: params.endsAt.toISOString(),
+        });
+      }
+    }
+    return check;
+  }
+
+  private async otherFreeProviders(
+    params: {
+      organizationId: string;
+      locationId?: string;
+      providerId: string;
+      startsAt: Date;
+      endsAt: Date;
+      dateKey: string;
+      serviceId?: string;
+      countCompleted?: boolean;
+      excludeAppointmentIds?: string[];
+    },
+    bufferMinutes: number,
+    transactionClient?: Prisma.TransactionClient,
+  ) {
+    const db = transactionClient ?? this.prisma;
+    const candidates = await db.provider.findMany({
+      where: {
+        organizationId: params.organizationId,
+        id: { not: params.providerId },
+        status: { not: "Inactive" },
+      },
+      select: { id: true },
+      orderBy: { displayName: "asc" },
+      take: 12,
+    });
+    if (!candidates.length) return [];
+    const contexts = await this.getProviderScheduleContexts(
+      {
+        organizationId: params.organizationId,
+        providerIds: candidates.map((item) => item.id),
+        dateKey: params.dateKey,
+        locationId: params.locationId,
+        includeConflicts: false,
+      },
+      transactionClient,
+    );
+    const working = candidates.filter((item) => {
+      const context = contexts.get(item.id);
+      return context?.providerIsBookable &&
+        containingWindow(params.dateKey, context.availability, params.startsAt, params.endsAt);
+    });
+    if (!working.length) return [];
+    const exclude = params.excludeAppointmentIds?.filter(Boolean) ?? [];
+    const [visits, serviceScopes] = await Promise.all([
+      db.appointment.findMany({
+        where: {
+          organizationId: params.organizationId,
+          providerId: { in: working.map((item) => item.id) },
+          status: { in: params.countCompleted ? PAST_OVERLAP_STATUSES : OVERLAP_STATUSES },
+          ...(exclude.length ? { id: { notIn: exclude } } : {}),
+          startsAt: {
+            gte: new Date(params.startsAt.getTime() - 26 * 60 * 60_000),
+            lt: new Date(params.endsAt.getTime() + bufferMinutes * 60_000),
+          },
+        },
+        select: { id: true, providerId: true, startsAt: true, endsAt: true, bufferMinutes: true },
+      }),
+      params.serviceId
+        ? db.providerService.findMany({
+            where: {
+              providerId: { in: working.map((item) => item.id) },
+              isActive: true,
+              OR: [{ locationId: params.locationId }, { locationId: null }],
+            },
+            select: { providerId: true, serviceId: true },
+          })
+        : Promise.resolve([]),
+    ]);
+    return working.flatMap((item) => {
+      const scoped = serviceScopes.filter((scope) => scope.providerId === item.id);
+      if (params.serviceId && scoped.length && !scoped.some((scope) => scope.serviceId === params.serviceId)) {
+        return [];
+      }
+      const context = contexts.get(item.id)!;
+      const free = isFreeInsideHours(
+        params.dateKey,
+        context,
+        visits.filter((visit) => visit.providerId === item.id),
+        params.startsAt,
+        params.endsAt,
+        bufferMinutes,
+      );
+      return free ? [{ id: item.id, name: context.providerName }] : [];
+    }).slice(0, 2);
   }
 
   invalidateAppointmentPlanning(params: {

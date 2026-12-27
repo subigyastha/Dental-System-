@@ -1,462 +1,476 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { ArrowRight, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { Button, Panel, PriorityTag, StatusPill } from "@/components/ui";
+import { Button, Panel, StatusPill } from "@/components/ui";
 import { useWorkspaceApp } from "@/components/workspace/app-state";
-import { EmptyState, MetricTile, PageHeader } from "@/components/workspace/elements";
-import {
-  MobileWorkspaceBottomNav,
-  MobileWorkspaceMoreSheet,
-} from "@/components/workspace/mobile-workspace-nav";
+import { AppointmentBookingModal } from "@/components/workspace/appointment-booking-modal";
+import { AppointmentDetailDrawer } from "@/components/workspace/appointment-detail-drawer";
+import { EmptyState, PageHeader } from "@/components/workspace/elements";
+import type { FollowupWorkTask } from "@/components/workspace/followup-work-queue";
 import { useQuickBook } from "@/components/workspace/quick-book-provider";
-import { useSecureSignOut } from "@/components/workspace/secure-sign-out";
-import { ApiRequestError, apiFetchJson } from "@/lib/api-client";
-import type { AppointmentStatus, Priority } from "@/lib/domain";
-import { getPrimaryAppointmentAction } from "@/lib/appointment-workflow";
-import { useWorkspaceModules } from "@/components/workspace/use-workspace-modules";
+import { StaffFollowupDialog } from "@/components/workspace/staff-followup-actions";
+import { buildAppointmentView } from "@/components/workspace/workspace-utils";
+import { apiFetchJson } from "@/lib/api-client";
+import { displayAppointmentStatus, getPrimaryAppointmentAction } from "@/lib/appointment-workflow";
+import { scheduleOverlapMarks } from "@/lib/booking-check";
+import { OPEN_APPOINTMENT_EVENT, takeOpenAppointment } from "@/lib/open-appointment";
+import type { Appointment, AppointmentStatus } from "@/lib/domain";
+import { clinicDateTime, isTimedFollowup, orderTodayFollowups } from "@/lib/followup-work";
+import { isAbortedRequest, requestErrorMessage } from "@/lib/request-error";
+import { scheduleLoadErrorMessage } from "@/lib/schedule-day";
+import { followupDateLabel } from "@/lib/staff-followup";
+import { canUseFollowups } from "@/lib/workspace-nav";
 
-const billingRoles = new Set(["Owner", "Admin", "Manager", "Receptionist", "Scheduler", "Finance"]);
+/**
+ * Today (docs/55 step 2): the home screen on phone and desktop, built from the
+ * schedule day and the follow-up queue the app already loads. No clinic-wide
+ * metrics here; those stay with Finance.
+ */
 
-type V1Envelope<T> = { data: T; meta: { apiVersion: "v1"; requestId?: string } };
+const upcomingStatuses: AppointmentStatus[] = ["Scheduled", "Confirmed", "CheckedIn", "InProgress", "FollowUpRequired"];
+const closedStatuses: AppointmentStatus[] = ["Cancelled", "NoShow", "Rescheduled"];
 
-export type DashboardBootstrap = {
-  context: {
-    organization: { id: string; name: string; timezone: string; primaryCalendar: "AD" | "BS" };
-    actor: { id: string; name: string; roles: string[]; roleSource: string; capabilities: string[] };
-  };
-  summary: {
-    activeClientCount: number;
-    appointmentsNext24Hours: number;
-    overdueFollowUpCount: number;
-    generatedAtIso: string;
-  };
-  schedule: {
-    items: Array<{
-      id: string;
-      startsAtIso: string;
-      endsAtIso: string;
-      status: AppointmentStatus;
-      priority: Priority;
-      client: { id: string; name: string; clientCode: string | null };
-      provider: { id: string; name: string };
-      location: { id: string; name: string } | null;
-    }>;
-    page: { limit: number; count: number; hasMore: boolean };
-  };
-  followUps: {
-    items: Array<{
-      id: string;
-      dueAtIso: string;
-      status: string;
-      priority: Priority;
-      type: string;
-      summary: string;
-      nextAction: string;
-      client: { id: string; name: string; clientCode: string | null };
-    }>;
-    page: { limit: number; count: number; hasMore: boolean };
-  };
-};
+export type TodayFollowup = FollowupWorkTask & { overdue: boolean };
+type FollowupQueue = { items: FollowupWorkTask[]; counts?: { today: number; overdue: number } };
 
-export function unwrapDashboardBootstrap(envelope: V1Envelope<DashboardBootstrap>) {
-  if (envelope.meta?.apiVersion !== "v1" || !envelope.data) {
-    throw new Error("The dashboard service returned an unsupported response.");
-  }
-  return envelope.data;
-}
-
-export function dashboardBootstrapError(error: unknown) {
-  if (error instanceof ApiRequestError && error.status === 403) {
-    return "You do not have permission to view this dashboard.";
-  }
-  if (error instanceof ApiRequestError && error.status === 401) {
-    return "Your session has expired. Please sign in again.";
-  }
-  return error instanceof Error ? error.message : "The dashboard could not be loaded.";
-}
-
-export function applyOptimisticDashboardStatus(
-  bootstrap: DashboardBootstrap,
-  appointmentId: string,
-  status: "Completed" | "Confirmed" | "CheckedIn",
-): DashboardBootstrap {
-  const containsAppointment = bootstrap.schedule.items.some(
-    (appointment) => appointment.id === appointmentId,
-  );
-  if (!containsAppointment) return bootstrap;
-
-  const removesFromUpcoming = status === "Completed";
-  const items = removesFromUpcoming
-    ? bootstrap.schedule.items.filter(
-        (appointment) => appointment.id !== appointmentId,
-      )
-    : bootstrap.schedule.items.map((appointment) =>
-        appointment.id === appointmentId
-          ? { ...appointment, status }
-          : appointment,
-      );
-
+/** Today's appointments split for the list: still to come (by time), and done. */
+export function todayAppointments(appointments: Appointment[]) {
+  const byStart = [...appointments].sort((a, b) => Date.parse(a.startsAtIso) - Date.parse(b.startsAtIso) || a.id.localeCompare(b.id));
+  const upcoming = byStart.filter((item) => upcomingStatuses.includes(item.status));
+  const done = byStart.filter((item) => item.status === "Completed");
+  const booked = byStart.filter((item) => !closedStatuses.includes(item.status));
   return {
-    ...bootstrap,
-    summary: {
-      ...bootstrap.summary,
-      appointmentsNext24Hours: removesFromUpcoming
-        ? Math.max(0, bootstrap.summary.appointmentsNext24Hours - 1)
-        : bootstrap.summary.appointmentsNext24Hours,
-    },
-    schedule: {
-      ...bootstrap.schedule,
-      items,
-      page: {
-        ...bootstrap.schedule.page,
-        count: removesFromUpcoming
-          ? Math.max(0, bootstrap.schedule.page.count - 1)
-          : bootstrap.schedule.page.count,
-      },
+    upcoming,
+    done,
+    counts: {
+      booked: booked.length,
+      toCome: upcoming.length,
+      confirmed: upcoming.filter((item) => displayAppointmentStatus(item.status) === "Confirmed").length,
+      done: done.length,
     },
   };
 }
 
-export function DashboardPage() {
-  const router = useRouter();
-  const { sessionUser, updateAppointmentStatus, workspaceBootstrap } = useWorkspaceApp();
-  const modules = useWorkspaceModules();
-  const { canOpen: canQuickBook, openQuickBook } = useQuickBook();
-  const { isBlocked: isLogoutBlocked, isSigningOut, requestSignOut } = useSecureSignOut();
-  const [bootstrap, setBootstrap] = useState<DashboardBootstrap | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const [isRefreshing, setIsRefreshing] = useState(false);
-  const [updatingId, setUpdatingId] = useState<string | null>(null);
-  const [mutationError, setMutationError] = useState<string | null>(null);
-  const [mobileTab, setMobileTab] = useState<"agenda" | "followups" | "clinic">("agenda");
-  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+/** Follow-ups due now: today's (timed first, then whole-day), then the overdue ones. */
+export function todayFollowups(dueToday: FollowupWorkTask[], overdue: FollowupWorkTask[]): TodayFollowup[] {
+  const open = (task: FollowupWorkTask) => task.status !== "Done";
+  return [
+    ...orderTodayFollowups(dueToday.filter(open)).map((task) => ({ ...task, overdue: false })),
+    ...overdue.filter(open).map((task) => ({ ...task, overdue: true })),
+  ];
+}
 
-  const loadBootstrap = useCallback(async () => {
-    setError(null);
-    try {
-      const response = await apiFetchJson<V1Envelope<DashboardBootstrap>>("/v1/dashboard/bootstrap?limit=12", {
-        cache: "no-store",
+/** The status step a row offers; it opens the details drawer, where the change is made. */
+export function todayActionLabel(status: AppointmentStatus) {
+  const action = getPrimaryAppointmentAction(status);
+  if (!action) return "Open";
+  return action.status === "Confirmed" ? "Confirm" : "Complete";
+}
+
+export type TodayOverlap = { ids: [string, string]; label: string };
+
+/** "2 overlaps today" (doc 62 §4): each pair of same-doctor visits that overlap, for reception to sort out. */
+export function todayOverlaps(appointments: Appointment[]): TodayOverlap[] {
+  const marks = scheduleOverlapMarks(appointments.map((item) => ({ id: item.id, providerId: item.providerId, startsAtIso: item.startsAtIso, endsAtIso: endIso(item), bufferMinutes: item.bufferMinutes, status: item.status })));
+  const byId = new Map(appointments.map((item) => [item.id, item]));
+  const pairs: TodayOverlap[] = [];
+  const seen = new Set<string>();
+  for (const [id, mark] of marks) {
+    if (mark.kind !== "overlap") continue;
+    for (const otherId of mark.withIds) {
+      const key = [id, otherId].sort().join("|");
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const [first, second] = [byId.get(id)!, byId.get(otherId)!].sort((a, b) => Date.parse(a.startsAtIso) - Date.parse(b.startsAtIso));
+      const overlapsReal = Date.parse(first.startsAtIso) < Date.parse(endIso(second)) && Date.parse(second.startsAtIso) < Date.parse(endIso(first));
+      if (!overlapsReal) continue;
+      const who = (item: Appointment) => item.clientSummary?.name ?? "Client";
+      pairs.push({ ids: [first.id, second.id], label: `${who(first)} ${timeLabel(first.startsAtIso)} and ${who(second)} ${timeLabel(second.startsAtIso)}${first.providerSummary?.name ? ` · ${first.providerSummary.name}` : ""}` });
+    }
+  }
+  return pairs;
+}
+
+function timeLabel(iso: string) {
+  return clinicDateTime(new Date(iso)).time;
+}
+
+function endIso(appointment: Appointment) {
+  return new Date(Date.parse(appointment.startsAtIso) + appointment.durationMinutes * 60_000).toISOString();
+}
+
+export function TodayPage() {
+  const {
+    data,
+    deleteAppointment,
+    fetchScheduleDay,
+    invalidatePlanningCaches,
+    sessionUser,
+    updateAppointmentStatus,
+  } = useWorkspaceApp();
+  const { canOpen: canBook, openQuickBook } = useQuickBook();
+  const todayKey = clinicDateTime(new Date()).date;
+  const canFollowup = sessionUser ? canUseFollowups(sessionUser) : false;
+
+  const [appointments, setAppointments] = useState<Appointment[] | null>(null);
+  const [appointmentError, setAppointmentError] = useState<string | null>(null);
+  const [followups, setFollowups] = useState<TodayFollowup[] | null>(null);
+  const [followupCount, setFollowupCount] = useState(0);
+  const [followupError, setFollowupError] = useState<string | null>(null);
+  const [revision, setRevision] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [editing, setEditing] = useState<{ appointment: Appointment; mode: "edit" | "reschedule" } | null>(null);
+  const [logging, setLogging] = useState<TodayFollowup | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const refresh = useCallback(() => {
+    invalidatePlanningCaches({ dateKeys: [todayKey] });
+    setRefreshing(true);
+    setRevision((value) => value + 1);
+  }, [invalidatePlanningCaches, todayKey]);
+
+  useEffect(() => {
+    const events = ["clinicflow:booking-completed", "clinicflow:followup-changed", "clinicflow:client-changed"];
+    events.forEach((name) => window.addEventListener(name, refresh));
+    return () => events.forEach((name) => window.removeEventListener(name, refresh));
+  }, [refresh]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setAppointmentError(null);
+    fetchScheduleDay({ date: todayKey, signal: controller.signal })
+      .then((day) => { if (!controller.signal.aborted) setAppointments(day.appointments); })
+      .catch((cause) => {
+        if (controller.signal.aborted || isAbortedRequest(cause)) return;
+        setAppointmentError(scheduleLoadErrorMessage(cause));
+      })
+      .finally(() => { if (!controller.signal.aborted) setRefreshing(false); });
+    return () => controller.abort();
+  }, [fetchScheduleDay, revision, todayKey]);
+
+  useEffect(() => {
+    if (!canFollowup) return;
+    const controller = new AbortController();
+    setFollowupError(null);
+    const load = (view: "today" | "overdue") =>
+      apiFetchJson<FollowupQueue>(`/followups?view=${view}&sort=due&direction=asc`, { signal: controller.signal });
+    Promise.all([load("today"), load("overdue")])
+      .then(([dueToday, overdue]) => {
+        if (controller.signal.aborted) return;
+        setFollowups(todayFollowups(dueToday.items, overdue.items));
+        setFollowupCount((dueToday.counts?.today ?? dueToday.items.length) + (dueToday.counts?.overdue ?? overdue.items.length));
+      })
+      .catch((cause) => {
+        if (!isAbortedRequest(cause)) setFollowupError(requestErrorMessage(cause, "Follow-ups could not be loaded."));
       });
-      setBootstrap(unwrapDashboardBootstrap(response));
-    } catch (loadError) {
-      setBootstrap(null);
-      setError(dashboardBootstrapError(loadError));
-    } finally {
-      setIsLoading(false);
-      setIsRefreshing(false);
-    }
-  }, []);
+    return () => controller.abort();
+  }, [canFollowup, revision]);
 
-  useEffect(() => {
-    void loadBootstrap();
-  }, [loadBootstrap]);
+  const groups = useMemo(() => todayAppointments(appointments ?? []), [appointments]);
+  const overlaps = useMemo(() => todayOverlaps(groups.upcoming), [groups.upcoming]);
 
+  // "Adjust" on a heads-up toast opens that visit here when it is today's.
   useEffect(() => {
-    const refreshAfterBooking = () => {
-      setIsRefreshing(true);
-      void loadBootstrap();
+    const take = () => {
+      const id = takeOpenAppointment((candidate) => Boolean(appointments?.some((item) => item.id === candidate)));
+      if (id) { setEditing(null); setSelectedId(id); }
     };
-    window.addEventListener(
-      "clinicflow:booking-completed",
-      refreshAfterBooking,
-    );
-    return () =>
-      window.removeEventListener(
-        "clinicflow:booking-completed",
-        refreshAfterBooking,
-      );
-  }, [loadBootstrap]);
+    take();
+    window.addEventListener(OPEN_APPOINTMENT_EVENT, take);
+    return () => window.removeEventListener(OPEN_APPOINTMENT_EVENT, take);
+  }, [appointments]);
+  const selected = appointments?.find((item) => item.id === selectedId) ?? null;
 
-  const scheduleLabel = sessionUser?.providerId ? "Schedule" : "Reservations";
-  const scheduleHref = sessionUser?.providerId && modules.my_schedule ? "/my-schedule" : "/reservations";
-  const sessionRoles = sessionUser?.effectiveRoles?.length
-    ? sessionUser.effectiveRoles
-    : sessionUser
-      ? [sessionUser.role]
-      : [];
-  const hasBillingAccess = modules.finance && sessionRoles.some((role) => billingRoles.has(role));
-  const hasArchiveAccess = sessionRoles.some((role) => ["Owner", "Admin"].includes(role));
-  const hasSettingsAccess = sessionRoles.some((role) => ["Owner", "Admin", "Manager"].includes(role));
-  const updateStatus = async (appointmentId: string, status: "Completed" | "Confirmed" | "CheckedIn") => {
-    const previous = bootstrap;
-    if (!previous) return;
-    setUpdatingId(appointmentId);
-    setMutationError(null);
-    setBootstrap(applyOptimisticDashboardStatus(previous, appointmentId, status));
-    try {
-      await updateAppointmentStatus(appointmentId, status);
-      // The command response is authoritative. The dashboard snapshot is
-      // already reconciled locally; the next explicit/event refresh can pull
-      // newer unrelated clinic activity without blocking this interaction.
-    } catch (updateError) {
-      setBootstrap(previous);
-      setMutationError(
-        updateError instanceof Error
-          ? updateError.message
-          : "The appointment could not be updated.",
-      );
-    } finally {
-      setUpdatingId(null);
-    }
-  };
+  const bookFollowup = (task: FollowupWorkTask) =>
+    openQuickBook({
+      locationId: task.visit?.locationId ?? undefined,
+      refs: { customerId: task.customerId, followupTaskId: task.id, ...(task.visit?.providerId ? { providerId: task.visit.providerId } : {}) },
+    });
 
-  if (isLoading) {
-    return <DashboardSkeleton />;
-  }
+  const dateLabel = new Intl.DateTimeFormat("en-NP", { timeZone: "Asia/Kathmandu", weekday: "long", day: "numeric", month: "long" }).format(new Date());
 
-  if (error || !bootstrap) {
-    return (
-      <DashboardState
-        actionLabel="Retry"
-        body={error ?? "The dashboard service returned no data."}
-        onAction={() => {
-          setIsLoading(true);
-          void loadBootstrap();
-        }}
-        title={error?.includes("permission") ? "Dashboard permission denied" : "Overview unavailable"}
+  return (
+    <div className="mx-auto max-w-6xl space-y-4">
+      <PageHeader
+        title="Today"
+        subtitle={dateLabel}
+        action={
+          <Button disabled={refreshing} onClick={refresh} variant="ghost">
+            <RefreshCw aria-hidden="true" size={16} />
+            {refreshing ? "Refreshing…" : "Refresh"}
+          </Button>
+        }
       />
-    );
-  }
 
-  return (
-    <>
-      <div className="hidden space-y-5 md:block">
-        <PageHeader
-          title="Overview"
-          subtitle={`Server-confirmed clinic snapshot · generated ${formatDateTime(bootstrap.summary.generatedAtIso, bootstrap.context.organization.timezone)}`}
-          action={
-            <div className="flex items-center gap-3">
-              <Button
-                disabled={isRefreshing}
-                onClick={() => {
-                  setIsRefreshing(true);
-                  void loadBootstrap();
-                }}
-                variant="ghost"
-              >
-                <RefreshCw aria-hidden="true" size={16} />
-                {isRefreshing ? "Refreshing..." : "Refresh"}
-              </Button>
-              <Link className="text-sm font-medium text-[var(--accent)] hover:text-[var(--accent-strong)]" href="/reservations">
-                Open reservations
-              </Link>
-            </div>
-          }
-        />
+      <TodayCounts
+        booked={appointments ? groups.counts.booked : null}
+        followups={canFollowup ? (followups ? followupCount : null) : undefined}
+        confirmed={appointments ? groups.counts.confirmed : null}
+        toCome={appointments ? groups.counts.toCome : null}
+      />
 
-        <DashboardMetrics bootstrap={bootstrap} />
+      {notice ? <p className="text-sm text-[var(--text-muted)]" role="status">{notice}</p> : null}
 
-        {mutationError ? (
-          <div aria-live="polite" className="rounded-md border border-[var(--danger)] bg-[var(--danger-soft)] px-4 py-3 text-sm text-[var(--danger)]">
-            {mutationError} The previous dashboard state was restored.
-          </div>
-        ) : null}
+      {overlaps.length ? <TodayOverlapLine items={overlaps} onOpen={setSelectedId} /> : null}
 
-        <div className="grid gap-5 xl:grid-cols-[minmax(0,1.5fr)_minmax(280px,0.9fr)]">
-          <Panel title="Upcoming appointments · next 24 hours">
-            <BootstrapAppointments
-              appointments={bootstrap.schedule.items}
-              hasMore={bootstrap.schedule.page.hasMore}
-              isUpdatingId={updatingId}
-              onAction={(id, status) => void updateStatus(id, status)}
-              timezone={bootstrap.context.organization.timezone}
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1.4fr)_minmax(300px,1fr)]">
+        <Panel title="Appointments">
+          {appointmentError ? (
+            <div className="p-4"><EmptyState actionLabel="Retry" body={appointmentError} onAction={refresh} title="Today's appointments could not be loaded" /></div>
+          ) : !appointments ? (
+            <ListSkeleton label="Loading today's appointments" />
+          ) : (
+            <TodayAppointmentList
+              canBook={canBook}
+              done={groups.done}
+              onBook={() => openQuickBook({ locationId: data.locations[0]?.id })}
+              onOpen={setSelectedId}
+              upcoming={groups.upcoming}
             />
-          </Panel>
-          <Panel title="Overdue follow-ups">
-            <BootstrapFollowUps followUps={bootstrap.followUps.items} hasMore={bootstrap.followUps.page.hasMore} timezone={bootstrap.context.organization.timezone} />
-          </Panel>
-        </div>
-      </div>
+          )}
+        </Panel>
 
-      <div className="space-y-4 pb-24 md:hidden">
-        <div className="sticky top-[57px] z-10 -mx-4 border-b border-[var(--border)] bg-[var(--surface)]/95 px-4 pb-3 pt-3 backdrop-blur">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <div className="text-lg font-semibold text-[var(--foreground)]">Overview</div>
-              <div className="mt-1 text-xs text-[var(--text-muted)]">Next 24 hours · server-confirmed</div>
-            </div>
-            <Button onClick={() => router.push(scheduleHref)} variant="secondary">
-              <ArrowRight aria-hidden="true" size={16} />
-              {scheduleLabel}
-            </Button>
-          </div>
-          <div className="mt-3 flex rounded-md border border-[var(--border)] bg-[var(--surface-muted)] p-1">
-            <MobileTabButton active={mobileTab === "agenda"} label="Agenda" onClick={() => setMobileTab("agenda")} />
-            <MobileTabButton active={mobileTab === "followups"} label="Follow-ups" onClick={() => setMobileTab("followups")} />
-            <MobileTabButton active={mobileTab === "clinic"} label="Clinic" onClick={() => setMobileTab("clinic")} />
-          </div>
-        </div>
-
-        {mobileTab === "agenda" ? (
-          <div className="space-y-4">
-            {mutationError ? (
-              <div aria-live="polite" className="rounded-md border border-[var(--danger)] bg-[var(--danger-soft)] px-4 py-3 text-sm text-[var(--danger)]">
-                {mutationError} The previous dashboard state was restored.
-              </div>
-            ) : null}
-            <DashboardMetrics bootstrap={bootstrap} compact />
-            <Panel title="Upcoming appointments">
-              <BootstrapAppointments
-                appointments={bootstrap.schedule.items}
-                hasMore={bootstrap.schedule.page.hasMore}
-                isUpdatingId={updatingId}
-                onAction={(id, status) => void updateStatus(id, status)}
-                timezone={bootstrap.context.organization.timezone}
+        {canFollowup ? (
+          <Panel title="Follow-ups due">
+            {followupError ? (
+              <div className="p-4"><EmptyState actionLabel="Retry" body={followupError} onAction={refresh} title="Follow-ups could not be loaded" /></div>
+            ) : !followups ? (
+              <ListSkeleton label="Loading follow-ups" />
+            ) : (
+              <TodayFollowupList
+                hasMore={followupCount > followups.length}
+                items={followups}
+                onBook={canBook ? bookFollowup : undefined}
+                onLog={setLogging}
               />
-            </Panel>
-          </div>
-        ) : null}
-
-        {mobileTab === "followups" ? (
-          <Panel title="Overdue follow-ups">
-            <BootstrapFollowUps followUps={bootstrap.followUps.items} hasMore={bootstrap.followUps.page.hasMore} timezone={bootstrap.context.organization.timezone} />
+            )}
           </Panel>
         ) : null}
+      </div>
 
-        {mobileTab === "clinic" ? (
-          <div className="space-y-4">
-            <DashboardMetrics bootstrap={bootstrap} compact />
-            <Panel title="Quick actions">
-              <div className="space-y-3 p-4">
-                <QuickLink body="Open the provider board and move into booking from there." href={scheduleHref} label={scheduleLabel} />
-                <QuickLink body="Review client records and visit history from one place." href="/clients" label="Clients" />
-                {hasBillingAccess ? <QuickLink body="Check invoices and record payments." href="/billing" label="Finance" /> : null}
-                {workspaceBootstrap.context.capabilities.canAccessInventory ? <QuickLink body="Review stock levels, receive supplies, and record counts." href="/inventory" label="Inventory" /> : null}
-              </div>
-            </Panel>
-          </div>
-        ) : null}
-
-        {mobileMoreOpen ? (
-          <MobileWorkspaceMoreSheet
-            hasArchiveAccess={hasArchiveAccess}
-            hasBillingAccess={hasBillingAccess}
-            hasInventoryAccess={workspaceBootstrap.context.capabilities.canAccessInventory}
-            hasStaffAccess={workspaceBootstrap.context.capabilities.canAccessStaff}
-            hasMySchedule={Boolean(sessionUser?.providerId)}
-            hasSettingsAccess={hasSettingsAccess}
-            isLogoutBlocked={isLogoutBlocked}
-            isLoggingOut={isSigningOut}
-            onClose={() => setMobileMoreOpen(false)}
-            onLogout={requestSignOut}
-            onNavigate={(href) => {
-              setMobileMoreOpen(false);
-              router.push(href);
-            }}
-          />
-        ) : null}
-        <MobileWorkspaceBottomNav
-          active="more"
-          canBook={canQuickBook}
-          onBook={() => openQuickBook()}
-          onMore={() => setMobileMoreOpen(true)}
-          onSchedule={() => router.push(scheduleHref)}
+      {editing ? (
+        <AppointmentBookingModal
+          defaultCustomerId={editing.appointment.customerId}
+          defaultProviderId={editing.appointment.providerId}
+          initialAppointment={editing.appointment}
+          initialDate={clinicDateTime(new Date(editing.appointment.startsAtIso)).date}
+          mode={editing.mode}
+          onBooked={() => { setEditing(null); setSelectedId(null); refresh(); }}
+          onClose={() => setEditing(null)}
         />
-      </div>
-    </>
-  );
-}
+      ) : selected ? (
+        <AppointmentDetailDrawer
+          key={selected.id}
+          appointment={buildAppointmentView(selected, data.customers, data.providers, data.services)}
+          onBackgroundError={setNotice}
+          onBookNext={canBook ? () => {
+            const visit = selected;
+            setSelectedId(null);
+            openQuickBook({ locationId: data.locations[0]?.id, refs: { customerId: visit.customerId, providerId: visit.providerId } });
+          } : undefined}
+          onClose={() => setSelectedId(null)}
+          onDelete={async () => {
+            await deleteAppointment(selected.id);
+            setSelectedId(null);
+            refresh();
+          }}
+          onEdit={() => setEditing({ appointment: selected, mode: "edit" })}
+          onReschedule={() => setEditing({ appointment: selected, mode: "reschedule" })}
+          onStatusChange={async (status, reason) => {
+            const id = selected.id;
+            await updateAppointmentStatus(id, status, reason);
+            setAppointments((current) => current?.map((item) => (item.id === id ? { ...item, status } : item)) ?? current);
+          }}
+        />
+      ) : null}
 
-function DashboardSkeleton() {
-  return (
-    <div aria-busy="true" aria-live="polite" className="space-y-5" role="status">
-      <span className="sr-only">Loading the server-confirmed dashboard snapshot</span>
-      <div className="animate-pulse space-y-2 motion-reduce:animate-none">
-        <div className="h-7 w-44 rounded bg-[color:rgba(112,140,151,0.18)]" />
-        <div className="h-4 w-full max-w-md rounded bg-[color:rgba(112,140,151,0.12)]" />
-      </div>
-      <div className="grid animate-pulse gap-4 sm:grid-cols-2 xl:grid-cols-4 motion-reduce:animate-none">
-        {[0, 1, 2, 3].map((item) => (
-          <div className="space-y-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4" key={item}>
-            <div className="h-3 w-24 rounded bg-[color:rgba(112,140,151,0.15)]" />
-            <div className="h-8 w-16 rounded bg-[color:rgba(112,140,151,0.20)]" />
-            <div className="h-3 w-32 rounded bg-[color:rgba(112,140,151,0.12)]" />
-          </div>
-        ))}
-      </div>
-      <div className="grid animate-pulse gap-5 xl:grid-cols-[minmax(0,1.5fr)_minmax(280px,0.9fr)] motion-reduce:animate-none">
-        {[0, 1].map((panel) => (
-          <div className="space-y-4 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4" key={panel}>
-            <div className="h-5 w-44 rounded bg-[color:rgba(112,140,151,0.16)]" />
-            {[0, 1, 2, 3].map((row) => (
-              <div className="space-y-2 border-b border-[var(--border)] py-3" key={row}>
-                <div className="h-4 w-2/3 rounded bg-[color:rgba(112,140,151,0.14)]" />
-                <div className="h-3 w-1/2 rounded bg-[color:rgba(112,140,151,0.10)]" />
-              </div>
-            ))}
-          </div>
-        ))}
-      </div>
+      {logging ? (
+        <StaffFollowupDialog
+          key={logging.id}
+          action="log"
+          context={{
+            customerId: logging.customerId,
+            appointmentId: logging.appointmentId,
+            name: logging.client.name,
+            taskId: logging.id,
+            updatedAtIso: logging.updatedAtIso,
+            dueAtIso: logging.dueAtIso,
+            dateOnly: logging.dateOnly,
+            reason: logging.nextAction,
+          }}
+          onBook={canBook && logging.canManage ? () => bookFollowup(logging) : undefined}
+          onClose={() => setLogging(null)}
+          onSaved={() => {
+            const clientId = logging.customerId;
+            setLogging(null);
+            setNotice("Call saved.");
+            window.dispatchEvent(new CustomEvent("clinicflow:followup-changed", { detail: { clientId } }));
+          }}
+        />
+      ) : null}
     </div>
   );
 }
 
-function DashboardMetrics({ bootstrap, compact = false }: { bootstrap: DashboardBootstrap; compact?: boolean }) {
-  const metrics = [
-    { label: "Active clients", value: String(bootstrap.summary.activeClientCount), hint: "Current clinic records" },
-    { label: "Next 24 hours", value: String(bootstrap.summary.appointmentsNext24Hours), hint: "Active appointments" },
-    { label: "Overdue follow-ups", value: String(bootstrap.summary.overdueFollowUpCount), hint: "Needs action" },
+export function TodayOverlapLine({ items, onOpen }: { items: TodayOverlap[]; onOpen: (id: string) => void }) {
+  return (
+    <section aria-label="Overlaps today" className="rounded-lg border border-orange-300 bg-orange-50 px-4 py-3 text-sm text-orange-950">
+      <p className="font-semibold">{items.length === 1 ? "1 overlap today" : `${items.length} overlaps today`}</p>
+      <ul className="mt-1 space-y-1">
+        {items.map((item) => (
+          <li key={item.ids.join("|")}>
+            <button className="min-h-10 text-left underline decoration-dotted underline-offset-4 hover:text-orange-800" onClick={() => onOpen(item.ids[1])} type="button">{item.label}</button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function TodayCounts({ booked, toCome, confirmed, followups }: { booked: number | null; toCome: number | null; confirmed: number | null; followups?: number | null }) {
+  const tiles = [
+    { label: "Booked today", value: booked },
+    { label: "Still to come", value: toCome },
+    { label: "Confirmed", value: confirmed },
+    ...(followups === undefined ? [] : [{ label: "Follow-ups due", value: followups }]),
   ];
-  if (compact) {
-    return <div className="grid grid-cols-3 gap-3">{metrics.map((metric) => <div className="rounded-md border border-[var(--border)] bg-[var(--surface-muted)] p-3" key={metric.label}><div className="text-xs text-[var(--text-muted)]">{metric.label}</div><div className="mt-2 text-xl font-semibold text-[var(--foreground)]">{metric.value}</div></div>)}</div>;
-  }
-  return <div className="grid gap-4 md:grid-cols-3">{metrics.map((metric) => <MetricTile hint={metric.hint} key={metric.label} label={metric.label} value={metric.value} />)}</div>;
+  return (
+    <div className={`grid gap-2 ${tiles.length === 4 ? "grid-cols-2 sm:grid-cols-4" : "grid-cols-3"}`}>
+      {tiles.map((tile) => (
+        <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5" key={tile.label}>
+          <div className="text-xs text-[var(--text-muted)]">{tile.label}</div>
+          <div className="mt-1 text-2xl font-semibold tabular-nums text-[var(--foreground)]">{tile.value ?? "–"}</div>
+        </div>
+      ))}
+    </div>
+  );
 }
 
-export function BootstrapAppointments({ appointments, hasMore, isUpdatingId, onAction, timezone }: {
-  appointments: DashboardBootstrap["schedule"]["items"];
-  hasMore: boolean;
-  isUpdatingId: string | null;
-  onAction: (id: string, status: "Confirmed" | "CheckedIn" | "Completed") => void;
-  timezone: string;
+export function TodayAppointmentList({ upcoming, done, canBook, onBook, onOpen }: {
+  upcoming: Appointment[];
+  done: Appointment[];
+  canBook: boolean;
+  onBook: () => void;
+  onOpen: (id: string) => void;
 }) {
-  if (!appointments.length) return <div className="px-4 py-6 text-sm text-[var(--text-muted)]">No active appointments in the next 24 hours.</div>;
-  return <div className="divide-y divide-[var(--border)]">
-    {appointments.map((appointment) => {
-      const action = getPrimaryAppointmentAction(appointment.status);
-      return <div className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between" key={appointment.id}>
-        <div className="min-w-0">
-          <Link className="truncate font-medium text-[var(--accent)] underline-offset-2 hover:underline" href={`/clients/${encodeURIComponent(appointment.client.id)}`}>{appointment.client.name}</Link>
-          <div className="mt-1 text-sm text-[var(--text-muted)]">{formatTimeRange(appointment.startsAtIso, appointment.endsAtIso, timezone)} · {appointment.provider.name}</div>
-          <div className="mt-1 text-sm text-[var(--text-muted)]">{appointment.location?.name ?? "No location assigned"}</div>
+  if (!upcoming.length && !done.length) {
+    return (
+      <div className="p-4">
+        <EmptyState
+          actionLabel={canBook ? "Book appointment" : undefined}
+          body="Nothing is booked for today yet."
+          onAction={onBook}
+          title="No appointments today"
+        />
+      </div>
+    );
+  }
+  return (
+    <div>
+      {upcoming.length ? (
+        <ul className="divide-y divide-[var(--border)]">
+          {upcoming.map((appointment) => <TodayAppointmentRow appointment={appointment} key={appointment.id} onOpen={onOpen} />)}
+        </ul>
+      ) : (
+        <p className="px-4 py-4 text-sm text-[var(--text-muted)]">No more appointments today.</p>
+      )}
+      {done.length ? (
+        <details className="border-t border-[var(--border)]">
+          <summary className="cursor-pointer px-4 py-3 text-sm font-medium text-[var(--text-muted)]">Done today ({done.length})</summary>
+          <ul className="divide-y divide-[var(--border)] border-t border-[var(--border)]">
+            {done.map((appointment) => <TodayAppointmentRow appointment={appointment} key={appointment.id} onOpen={onOpen} />)}
+          </ul>
+        </details>
+      ) : null}
+    </div>
+  );
+}
+
+function TodayAppointmentRow({ appointment, onOpen }: { appointment: Appointment; onOpen: (id: string) => void }) {
+  const name = appointment.clientSummary?.name ?? "Client";
+  const provider = appointment.providerSummary?.name;
+  const procedure = appointment.customProcedureName ?? appointment.serviceSummaries?.map((service) => service.name).join(", ");
+  const action = todayActionLabel(appointment.status);
+  return (
+    <li className="flex items-center gap-3 px-4 py-3">
+      <div className="w-14 shrink-0 text-sm font-semibold tabular-nums text-[var(--foreground)]">
+        {timeLabel(appointment.startsAtIso)}
+        <div className="text-xs font-normal text-[var(--text-muted)]">{timeLabel(endIso(appointment))}</div>
+      </div>
+      <div className="min-w-0 flex-1">
+        {/* Tapping the name opens the visit, like the button. */}
+        <button className="block max-w-full truncate text-left font-medium text-[var(--foreground)] underline-offset-4 hover:underline" onClick={() => onOpen(appointment.id)} type="button">{name}</button>
+        <div className="mt-0.5 truncate text-sm text-[var(--text-muted)]">{[procedure, provider].filter(Boolean).join(" · ") || "Visit"}</div>
+        <div className="mt-1"><StatusPill status={appointment.status} /></div>
+      </div>
+      <Button
+        className="min-h-11 shrink-0"
+        onClick={() => onOpen(appointment.id)}
+        variant={action === "Open" ? "ghost" : "secondary"}
+      >
+        {action}<span className="sr-only"> for {name}</span>
+      </Button>
+    </li>
+  );
+}
+
+export function TodayFollowupList({ items, hasMore, onLog, onBook }: {
+  items: TodayFollowup[];
+  hasMore: boolean;
+  onLog: (task: TodayFollowup) => void;
+  onBook?: (task: TodayFollowup) => void;
+}) {
+  if (!items.length) {
+    return <p className="px-4 py-6 text-sm text-[var(--text-muted)]">No follow-ups due right now.</p>;
+  }
+  return (
+    <div>
+      <ul className="divide-y divide-[var(--border)]">
+        {items.map((task) => (
+          <li className="px-4 py-3" key={task.id}>
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="truncate font-medium text-[var(--foreground)]">{task.client.name}</div>
+                <div className="mt-0.5 text-sm text-[var(--text-muted)]">
+                  {task.overdue ? <span className="font-medium text-[var(--danger)]">Overdue · </span> : null}
+                  {task.overdue ? followupDateLabel(task.dueAtIso, task.dateOnly) : isTimedFollowup(task) ? timeLabel(task.dueAtIso) : "Any time today"}
+                  {task.nextAction ? ` · ${task.nextAction}` : ""}
+                </div>
+              </div>
+              {task.client.phone ? (
+                <a className="shrink-0 text-sm font-medium text-[var(--accent)] hover:underline" href={`tel:${task.client.phone}`}>{task.client.phone}</a>
+              ) : null}
+            </div>
+            {task.canManage ? (
+              <div className="mt-2 flex gap-2">
+                <Button className="min-h-11" onClick={() => onLog(task)} variant="secondary">Log<span className="sr-only"> follow-up for {task.client.name}</span></Button>
+                {onBook ? <Button className="min-h-11" onClick={() => onBook(task)} variant="ghost">Book<span className="sr-only"> appointment for {task.client.name}</span></Button> : null}
+              </div>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+      {hasMore ? (
+        <Link className="block border-t border-[var(--border)] px-4 py-3 text-sm font-medium text-[var(--accent)] hover:underline" href="/followups">See all follow-ups</Link>
+      ) : null}
+    </div>
+  );
+}
+
+function ListSkeleton({ label }: { label: string }) {
+  return (
+    <div aria-busy="true" className="animate-pulse space-y-3 p-4 motion-reduce:animate-none" role="status">
+      <span className="sr-only">{label}</span>
+      {[0, 1, 2].map((row) => (
+        <div className="space-y-2" key={row}>
+          <div className="h-4 w-2/3 rounded bg-[color:rgba(112,140,151,0.14)]" />
+          <div className="h-3 w-1/2 rounded bg-[color:rgba(112,140,151,0.10)]" />
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <PriorityTag priority={appointment.priority} /><StatusPill status={appointment.status} />
-          {action ? <button className="min-h-11 rounded-md border border-[var(--border)] px-3 py-2 text-sm text-[var(--foreground)] disabled:opacity-60" disabled={isUpdatingId === appointment.id} onClick={() => onAction(appointment.id, action.status)} type="button">{action.label}</button> : null}
-        </div>
-      </div>;
-    })}
-    {hasMore ? <div className="px-4 py-3 text-sm text-[var(--text-muted)]">More appointments are available in Reservations.</div> : null}
-  </div>;
-}
-
-function BootstrapFollowUps({ followUps, hasMore, timezone }: { followUps: DashboardBootstrap["followUps"]["items"]; hasMore: boolean; timezone: string }) {
-  if (!followUps.length) return <div className="px-4 py-6 text-sm text-[var(--text-muted)]">No overdue follow-ups right now. Open Clients to manage planned follow-ups.</div>;
-  return <div className="divide-y divide-[var(--border)]">{followUps.map((task) => <div className="px-4 py-4" key={task.id}><div className="flex items-start justify-between gap-3"><div><div className="font-medium text-[var(--foreground)]">{task.summary}</div><div className="mt-1 text-sm text-[var(--text-muted)]"><Link className="text-[var(--accent)] hover:underline" href={`/clients/${encodeURIComponent(task.client.id)}`}>{task.client.name}</Link> · due {formatDateTime(task.dueAtIso, timezone)}</div><div className="mt-2 text-sm text-[var(--text-muted)]">{task.nextAction}</div></div><PriorityTag priority={task.priority} /></div></div>)}{hasMore ? <div className="px-4 py-3 text-sm text-[var(--text-muted)]"><Link className="text-[var(--accent)] hover:underline" href="/clients?followUp=due">View all clients due for follow-up</Link></div> : null}</div>;
-}
-
-function DashboardState({ actionLabel, body, onAction, title }: { actionLabel?: string; body: string; onAction?: () => void; title: string }) {
-  return <div className="p-4 md:p-0"><EmptyState actionLabel={actionLabel} body={body} onAction={onAction} title={title} /></div>;
-}
-
-function MobileTabButton({ active, label, onClick }: { active: boolean; label: string; onClick: () => void }) {
-  return <button className={`flex-1 rounded-md px-3 py-2 text-sm font-medium ${active ? "bg-[var(--surface)] text-[var(--foreground)]" : "text-[var(--text-muted)]"}`} onClick={onClick} type="button">{label}</button>;
-}
-
-function QuickLink({ body, href, label }: { body: string; href: string; label: string }) {
-  return <Link className="block rounded-md border border-[var(--border)] bg-[var(--surface-muted)] p-4" href={href}><div className="flex items-start justify-between gap-3"><div><div className="font-medium text-[var(--foreground)]">{label}</div><div className="mt-1 text-sm leading-6 text-[var(--text-muted)]">{body}</div></div><ArrowRight aria-hidden="true" className="mt-0.5 text-[var(--accent)]" size={16} /></div></Link>;
-}
-
-function formatDateTime(value: string, timezone: string) {
-  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short", timeZone: timezone }).format(new Date(value));
-}
-
-function formatTimeRange(start: string, end: string, timezone: string) {
-  const format = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", timeZone: timezone });
-  return `${format.format(new Date(start))}–${format.format(new Date(end))}`;
+      ))}
+    </div>
+  );
 }

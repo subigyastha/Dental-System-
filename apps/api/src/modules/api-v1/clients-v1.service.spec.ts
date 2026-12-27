@@ -4,7 +4,7 @@ import { ConflictException } from "@nestjs/common";
 
 import { buildClientCandidateSetVersion } from "../customers/client-match-version";
 import { normalizeClientPhone } from "../customers/client-phone-normalization";
-import { ClientsV1Service } from "./clients-v1.service";
+import { ClientsV1Service, visitTimelineDetail, visitTimelineTitle } from "./clients-v1.service";
 
 const actor = {
   id: "staff-a",
@@ -124,6 +124,18 @@ test("Client profile exposes every outstanding task and explicit historical revi
   assert.deepEqual((queries[0].where as Record<string, unknown>).appointment, { is: { locationId: { in: ["location-a"] } } });
   assert.equal(queries[1].take, undefined, "older outstanding tasks cannot disappear behind the history limit");
   assert.deepEqual(communicationQuery!.where, { customerId: clientRow.id, organizationId: actor.organizationId, appointment: { is: { locationId: { in: ["location-a"] } } } });
+});
+
+test("visit history shows the visit record's procedure, note and follow-up", () => {
+  const base = { status: "Completed", customProcedureName: "Booked cleaning", cancellationReason: null, provider: { displayName: "Dr A" } };
+  assert.equal(visitTimelineTitle({ ...base, session: null }), "Completed appointment · Booked cleaning");
+  const recorded = { ...base, session: { visitSummary: "Scaling", clinicalNotes: "Mild gum bleeding", followUpDate: new Date("2027-06-10T06:15:00Z") } };
+  assert.equal(visitTimelineTitle(recorded), "Completed appointment · Scaling");
+  assert.equal(visitTimelineDetail(recorded), "Dr A · Mild gum bleeding · Follow-up 2027-06-10");
+  assert.equal(visitTimelineDetail({ ...base, status: "Cancelled", cancellationReason: "Sick", session: null }), "Dr A · Sick");
+  assert.equal(visitTimelineTitle({ ...base, status: "CheckedIn", session: null }), "Confirmed appointment · Booked cleaning");
+  assert.equal(visitTimelineTitle({ ...base, status: "InProgress", session: null }), "Confirmed appointment · Booked cleaning");
+  assert.equal(visitTimelineTitle({ ...base, status: "Scheduled", session: null }), "Booked appointment · Booked cleaning");
 });
 
 test("due directory returns bounded task previews and counts with the same tenant and location scope", async () => {

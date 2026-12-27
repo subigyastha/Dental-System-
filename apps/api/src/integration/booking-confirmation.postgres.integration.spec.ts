@@ -6,6 +6,8 @@ import { HttpException } from "@nestjs/common";
 import { Prisma, PrismaClient } from "@prisma/client";
 
 import { BookingConfirmationService } from "../modules/api-v1/booking-confirmation.service";
+import { ScheduleCacheService } from "../modules/scheduling/schedule-cache.service";
+import { SchedulingService } from "../modules/scheduling/scheduling.service";
 
 const databaseUrl = process.env.BOOKING_CONFIRMATION_TEST_DATABASE_URL;
 
@@ -30,11 +32,13 @@ test(
       name: "B6 Reception",
       email: `${prefix}@example.test`,
     };
+    // Real overlap check against this database (doc 64); only the buffer
+    // is pinned so the assertions below stay independent of clinic settings.
+    const realScheduling = new SchedulingService(prisma as never, new ScheduleCacheService());
     const scheduling = {
-      getEffectiveSlotTiming: async (params: { durationMinutes?: number }) => ({
-        durationMinutes: params.durationMinutes ?? 30,
-        bufferMinutes: 10,
-      }),
+      getServiceTiming: realScheduling.getServiceTiming.bind(realScheduling),
+      checkStaffBooking: (params: Parameters<SchedulingService["checkStaffBooking"]>[0], tx?: never) =>
+        realScheduling.checkStaffBooking({ ...params, minimumBufferMinutes: 10 }, tx),
       invalidateAppointmentPlanning: () => undefined,
     };
     const auth = { requireSession: async () => actor };
@@ -140,20 +144,25 @@ test(
           actor,
         ),
       ]);
+      // Staff bookings may overlap (doc 64): both save; the provider lock
+      // serializes them, so the second one reports the first as an overlap.
       assert.equal(
         contested.filter((result) => result.status === "fulfilled").length,
+        2,
+      );
+      const contestedResults = contested.flatMap((result) =>
+        result.status === "fulfilled" ? [result.value] : [],
+      );
+      assert.equal(
+        contestedResults.filter((result) => result.check.flags.overlap).length,
         1,
+        "exactly the later booking reports the overlap",
       );
-      const rejectedSlot = contested.find(
-        (result): result is PromiseRejectedResult =>
-          result.status === "rejected",
-      );
-      assert.equal(domainReason(rejectedSlot?.reason), "SLOT_UNAVAILABLE");
       assert.equal(
         await prisma.appointment.count({
           where: { organizationId, startsAt: contestedStart },
         }),
-        1,
+        2,
       );
 
       const identityStart = new Date(future.getTime() + 4 * 60 * 60_000);
@@ -287,14 +296,12 @@ test(
         service.confirm({ ...heldCustomDto, durationMinutes: 60 }, customKey, actor),
         (error) => domainReason(error) === "IDEMPOTENCY_KEY_REUSED",
       );
-      await assert.rejects(
-        service.confirm(
-          { ...dtoAt(new Date(customStart.getTime() + 54 * 60_000)), durationMinutes: 15 },
-          `${prefix}-custom-overlap`,
-          actor,
-        ),
-        (error) => domainReason(error) === "SLOT_UNAVAILABLE",
+      const cleanupOverlap = await service.confirm(
+        { ...dtoAt(new Date(customStart.getTime() + 50 * 60_000)), durationMinutes: 15 },
+        `${prefix}-custom-overlap`,
+        actor,
       );
+      assert.equal(cleanupOverlap.check.flags.cleanupOnly, true);
       const adjacent = await service.confirm(
         { ...dtoAt(new Date(customStart.getTime() + 55 * 60_000)), durationMinutes: 15 },
         `${prefix}-custom-adjacent`,

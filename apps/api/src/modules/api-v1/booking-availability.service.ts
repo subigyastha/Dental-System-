@@ -19,7 +19,9 @@ import {
   type AuthSession,
   type AuthSessionReference,
 } from "../auth/auth.service";
-import { assertBookingActor } from "../auth/authz";
+import { assertBookingActor, canSeeLocationDetails } from "../auth/authz";
+import { normalizeStaffBookingTime } from "../scheduling/booking-time";
+import type { BookingCheckDto } from "./dto/booking-check.dto";
 import { PrismaService } from "../prisma/prisma.service";
 import { SchedulingService } from "../scheduling/scheduling.service";
 import {
@@ -670,6 +672,55 @@ export class BookingAvailabilityService {
       bufferMinutes: hold.bufferMinutes,
       expiresAtIso: hold.expiresAt.toISOString(),
     };
+  }
+
+  /**
+   * POST /v1/booking/check: what is already booked, warnings and one-tap
+   * fixes for a staff booking. Read-only and never cached (doc 64 §6.1).
+   */
+  async check(dto: BookingCheckDto, authorization?: AuthSessionReference) {
+    const actor = await this.auth.requireSession(authorization);
+    assertBookingActor(actor, dto.locationId, dto.providerId);
+    const time = normalizeStaffBookingTime(dto);
+    const location = await this.prisma.location.findFirst({
+      where: { id: dto.locationId, organizationId: actor.organizationId },
+      select: { id: true },
+    });
+    if (!location) {
+      throw new NotFoundException({ code: "NOT_FOUND", message: "Clinic location not found." });
+    }
+    if (dto.clientId) {
+      const client = await this.prisma.customer.findFirst({
+        where: { id: dto.clientId, organizationId: actor.organizationId },
+        select: { id: true },
+      });
+      if (!client) throw new NotFoundException({ code: "NOT_FOUND", message: "Client not found." });
+    }
+    if (dto.excludeAppointmentId) {
+      const appointment = await this.prisma.appointment.findFirst({
+        where: { id: dto.excludeAppointmentId, organizationId: actor.organizationId },
+        select: { id: true },
+      });
+      if (!appointment) throw new NotFoundException({ code: "NOT_FOUND", message: "Appointment not found." });
+    }
+    return this.scheduling.checkStaffBooking({
+      organizationId: actor.organizationId,
+      locationId: dto.locationId,
+      providerId: dto.providerId,
+      startsAt: time.startsAt,
+      endsAt: time.endsAt,
+      dateKey: time.dateKey,
+      clientId: dto.clientId,
+      serviceId: dto.serviceId,
+      excludeAppointmentIds: dto.excludeAppointmentId ? [dto.excludeAppointmentId] : undefined,
+      countCompleted: dto.mode === "past",
+      excludeHoldsOfUserId: actor.id,
+      include: {
+        dayBlocks: dto.include?.includes("dayBlocks"),
+        suggestions: dto.include?.includes("suggestions"),
+      },
+      canSeeLocation: (locationId) => canSeeLocationDetails(actor, locationId),
+    });
   }
 
   private async assertLocation(

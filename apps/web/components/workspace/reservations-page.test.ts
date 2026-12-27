@@ -234,7 +234,7 @@ test("phone schedule shows back-to-back free time as one row with time buttons",
   }
 });
 
-test("R6/R7: day grid rows grow to fit cards and a visit stays one block across another doctor's off-grid row", async () => {
+test("R6/R7: day grid cards sit at exact minutes and a visit stays one block across another doctor's off-grid row", async () => {
   const previousReact = (globalThis as { React?: typeof import("react") }).React;
   (globalThis as { React?: typeof import("react") }).React = await import("react");
   try {
@@ -259,14 +259,15 @@ test("R6/R7: day grid rows grow to fit cards and a visit stays one block across 
     const completed = { id: "visit-done", status: "Completed" as const, organizationId: "clinic-a", providerId: "doctor-b", customerId: "client-a", serviceIds: [], startsAtIso: iso("08:30"), durationMinutes: 30, bufferMinutes: 0, priority: "Normal" as const, chair: "", notes: "", communicationState: "Unconfirmed" as const, clientSummary: { id: "client-a", name: "Client done" } };
     const appointmentById = new Map([[completed.id, buildAppointmentView(completed, [], [], [])]]);
     const grid = renderToStaticMarkup(createElement(ScheduleGridTable, { appointmentById, scheduleGrid, onBookedSlotClick: () => undefined, onOpenBooking: () => undefined }));
-    assert.match(grid, /grid-template-rows:auto repeat\(5, minmax\(5rem, auto\)\)/, "rows have a minimum and grow");
+    // Time-based booking (doc 62 §4): fixed rows, cards sized and placed at their exact minutes.
+    assert.match(grid, /grid-template-rows:auto repeat\(4, 5rem\)/, "fixed rows; the 08:07 off-grid start gets no row of its own");
     assert.doesNotMatch(grid, /80px/);
     assert.doesNotMatch(grid, /line-clamp/);
     for (const id of ["visit-a", "visit-b", "visit-done"]) assert.equal((grid.match(new RegExp(`data-appointment-id="${id}"`, "g")) ?? []).length, 1, `${id} renders once`);
-    assert.match(grid, /data-appointment-id="visit-a"[^>]*style="grid-column:2;grid-row:2 \/ span 3/, "08:00, 08:07 and 08:15 rows");
-    assert.match(grid, /data-appointment-id="visit-done"[^>]*grid-row:5 \/ span 2/);
+    assert.match(grid, /data-appointment-id="visit-a"[^>]*style="grid-column:2;grid-row:2 \/ span 2/, "08:00 and 08:15 rows");
+    assert.match(grid, /data-appointment-id="visit-done"[^>]*grid-row:4 \/ span 2/);
     assert.equal((grid.match(/aria-label="Booked, Consultation|aria-label="Client, Booked/g) ?? []).length, 1, "the hidden visit is one block");
-    assert.match(grid, /aria-label="Client, Booked[^"]*"[^>]*style="grid-column:2;grid-row:5 \/ span 2/);
+    assert.match(grid, /aria-label="Client, Booked[^"]*"[^>]*style="grid-column:2;grid-row:4 \/ span 2/);
 
     const phone = renderToStaticMarkup(createElement(MobileDayScheduleList, { appointmentById, scheduleGrid, onBookedSlotClick: () => undefined, onOpenBooking: () => undefined }));
     for (const id of ["visit-a", "visit-b", "visit-done"]) assert.equal((phone.match(new RegExp(`data-appointment-id="${id}"`, "g")) ?? []).length, 1, `${id} once on phone`);
@@ -301,4 +302,14 @@ test("A5: a day picked in Month becomes the chosen date for Day and Week", async
   const calls: string[] = [];
   selectMonthDay("2030-03-14", (date) => calls.push(`details:${date}`), (date) => calls.push(`selected:${date}`));
   assert.deepEqual(calls, ["details:2030-03-14", "selected:2030-03-14"]);
+});
+
+test("schedule rows drop off-grid visit starts so cards keep a clean 15-minute grid", async () => {
+  const previousReact = (globalThis as { React?: typeof import("react") }).React;
+  (globalThis as { React?: typeof import("react") }).React = await import("react");
+  const { alignRowsToGrid } = await import("./reservations-page");
+  const rows = ["04:15", "04:30", "04:35", "04:45", "05:00"].map((time) => `2026-12-21T${time}:00.000Z`);
+  assert.deepEqual(alignRowsToGrid(rows), rows.filter((row) => !row.includes("04:35")));
+  assert.deepEqual(alignRowsToGrid(rows.slice(0, 2)), rows.slice(0, 2));
+  (globalThis as { React?: typeof import("react") }).React = previousReact;
 });

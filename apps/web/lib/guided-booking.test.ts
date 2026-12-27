@@ -19,9 +19,9 @@ const confirmationPayload = {
   client: { mode: "existing" as const, clientId: "client-a" },
 };
 
-test("booking duration accepts service defaults and 15-minute blocks only", () => {
-  for (const duration of [undefined, 15, 30, 75, 1440]) assert.equal(isValidBookingDuration(duration), true);
-  for (const duration of [0, 1, -1, 20, 30.5, 1441, NaN, Infinity]) assert.equal(isValidBookingDuration(duration), false);
+test("booking duration accepts service defaults and 5-minute steps only", () => {
+  for (const duration of [undefined, 5, 15, 20, 35, 75, 1440]) assert.equal(isValidBookingDuration(duration), true);
+  for (const duration of [0, 1, -1, 22, 30.5, 1441, 1445, NaN, Infinity]) assert.equal(isValidBookingDuration(duration), false);
 });
 
 test("duration edits get a new settled confirmation key but never replace an uncertain write", () => {

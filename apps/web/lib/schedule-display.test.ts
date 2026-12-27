@@ -360,3 +360,28 @@ test("R7: history visits span every row they cover, including off-grid rows", ()
     );
   }
 });
+
+test("time-based booking: overlapping active visits get their own card side by side, at exact minutes, with an Overlap mark", () => {
+  const slots: ScheduleSlot[] = [0, 15, 30, 45].map((minutes) => ({ startTime: at(minutes), endTime: at(minutes + 15), state: "BOOKED", appointmentId: "first" }));
+  const timeline = buildDayTimeline(
+    slots,
+    [
+      { ...visit("first", "Scheduled", at(5)), durationMinutes: 30 },
+      { ...visit("second", "Confirmed", at(20)), durationMinutes: 20 },
+      { ...visit("later", "Scheduled", at(50)), durationMinutes: 10, bufferMinutes: 0 },
+    ],
+    "provider-a",
+    "2030-01-01",
+  );
+  const byId = new Map(timeline.records.map((record) => [record.group.slot.appointmentId, record]));
+  assert.equal(timeline.laneCount, 2);
+  assert.notEqual(byId.get("first")!.lane, byId.get("second")!.lane);
+  assert.equal(byId.get("first")!.overlap, "overlap");
+  assert.equal(byId.get("second")!.overlap, "overlap");
+  assert.equal(byId.get("later")!.overlap, undefined);
+  // 09:05 starts a third of the way into the 09:00 row; 30 minutes is two rows tall.
+  assert.equal(byId.get("first")!.group.startRow, 0);
+  assert.ok(Math.abs(byId.get("first")!.top - 1 / 3) < 1e-6);
+  assert.ok(Math.abs(byId.get("first")!.height - 2) < 1e-6);
+  assert.equal(byId.get("first")!.group.slot.startTime, at(5));
+});

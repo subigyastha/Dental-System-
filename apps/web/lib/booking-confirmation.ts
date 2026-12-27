@@ -1,4 +1,5 @@
 import { apiFetchJson } from "@/lib/api-client";
+import type { BookingCheck } from "@/lib/booking-check";
 
 export type ConfirmBookingRequest = {
   draftId: string;
@@ -8,6 +9,8 @@ export type ConfirmBookingRequest = {
   customProcedureName?: string;
   durationMinutes?: number;
   startsAtIso: string;
+  /** Time-based booking (doc 64 §5.2): the end the staff chose. */
+  endsAtIso?: string;
   priority: "Low" | "Normal" | "High" | "Urgent";
   notes?: string;
   holdId?: string;
@@ -50,6 +53,8 @@ export type ConfirmBookingResult = {
   };
   hold: { id: string; status: "consumed" } | null;
   replayed: boolean;
+  /** The check made inside the save, after the doctor lock (doc 64 §5.2). */
+  check?: BookingCheck;
 };
 
 type V1Envelope<T> = {

@@ -7,6 +7,8 @@ import {
   ForbiddenException,
   Inject,
   Injectable,
+  NotFoundException,
+  UnprocessableEntityException,
 } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 
@@ -18,6 +20,7 @@ import {
 } from "../auth/auth.service";
 import {
   assertBookingActor,
+  canSeeLocationDetails,
   clientIdentityCreateRoles,
   clientPhoneAppendRoles,
   hasAnyRole,
@@ -30,7 +33,10 @@ import {
   clientPhoneNormalizationVersion,
 } from "../customers/client-match-version";
 import { PrismaService } from "../prisma/prisma.service";
+import { normalizeStaffBookingTime, roundUpToStep } from "../scheduling/booking-time";
 import { SchedulingService } from "../scheduling/scheduling.service";
+import type { StaffBookingCheck } from "../scheduling/staff-booking-check";
+import { bookingDescription, bookingFlags } from "../scheduling/booking-audit";
 import type {
   BookingConfirmationClientDto,
   ConfirmBookingDto,
@@ -59,6 +65,8 @@ type ConfirmationResponse = {
     identityReviewCreated: boolean;
   };
   hold: { id: string; status: "consumed" } | null;
+  /** What the booking overlapped when it saved (doc 64 §6.2). */
+  check: Omit<StaffBookingCheck, "suggestions" | "dayBlocks">;
   replayed: boolean;
 };
 
@@ -131,12 +139,6 @@ export class BookingConfirmationService {
             );
           }
         }
-        if (this.isProviderOverlap(error)) {
-          throw this.conflict(
-            "SLOT_UNAVAILABLE",
-            "That time is no longer available.",
-          );
-        }
         if (!this.isSerializationFailure(error) || attempt === MAX_SERIALIZATION_ATTEMPTS) {
           throw error;
         }
@@ -180,14 +182,37 @@ export class BookingConfirmationService {
 
     await this.lockProvider(tx, actor.organizationId, dto.providerId);
     const now = await this.databaseNow(tx);
-    const startsAt = new Date(dto.startsAtIso);
+    // Older clients may send a catalog procedure with neither end nor length.
+    const presetMinutes =
+      !dto.endsAtIso && dto.durationMinutes === undefined && dto.serviceId
+        ? roundUpToStep((await this.scheduling.getServiceTiming({
+            organizationId: actor.organizationId,
+            providerId: dto.providerId,
+            locationId: dto.locationId,
+            serviceIds: [dto.serviceId],
+          }, tx)).durationMinutes)
+        : undefined;
+    const time = normalizeStaffBookingTime({
+      startsAtIso: dto.startsAtIso,
+      endsAtIso: dto.endsAtIso,
+      durationMinutes: dto.durationMinutes ?? presetMinutes,
+    });
+    const startsAt = time.startsAt;
+    const endsAt = time.endsAt;
+    // Owner rule (doc 64 Q2): a start in the past always uses the past-booking flow.
+    if (startsAt < now) {
+      throw new UnprocessableEntityException({
+        code: "PAST_TIME",
+        message: "This time has passed. Log it as a past booking instead.",
+      });
+    }
     const horizon = new Date(now);
     horizon.setUTCFullYear(horizon.getUTCFullYear() + 1);
-    if (startsAt <= now || startsAt > horizon) {
-      throw this.conflict(
-        "SLOT_UNAVAILABLE",
-        "The selected time is outside the booking horizon.",
-      );
+    if (startsAt > horizon) {
+      throw new BadRequestException({
+        code: "INVALID_TIME",
+        message: "Bookings can be made up to one year ahead.",
+      });
     }
 
     const location = await tx.location.findFirst({
@@ -205,33 +230,32 @@ export class BookingConfirmationService {
       });
     }
 
-    const timing = await this.resolveEffectiveTiming(tx, dto, actor);
-    const endsAt = new Date(
-      startsAt.getTime() + timing.durationMinutes * 60_000,
-    );
-    const reservedEndsAt = new Date(
-      endsAt.getTime() + timing.bufferMinutes * 60_000,
-    );
-
-    const hold = dto.holdId
-      ? await this.lockAndValidateHold(
-          tx,
-          dto,
-          actor,
-          now,
-          endsAt,
-          timing.bufferMinutes,
-        )
-      : null;
-    await this.assertNoCompetingHold(
+    const clientIdForCheck =
+      dto.client.mode === "existing" ? dto.client.clientId : undefined;
+    // Staff booking never needs a hold and is never refused for overlap or
+    // hours (doc 62/64). The check runs under the provider lock, so it reports
+    // exactly what was there when this booking saved.
+    const check = await this.scheduling.checkStaffBooking(
+      {
+        organizationId: actor.organizationId,
+        locationId: dto.locationId,
+        providerId: dto.providerId,
+        startsAt,
+        endsAt,
+        dateKey: time.dateKey,
+        clientId: clientIdForCheck,
+        serviceId: dto.serviceId,
+        excludeHoldsOfUserId: actor.id,
+        now,
+        canSeeLocation: (locationId) => canSeeLocationDetails(actor, locationId),
+      },
       tx,
-      actor.organizationId,
-      dto.providerId,
-      startsAt,
-      reservedEndsAt,
-      now,
-      hold?.id,
     );
+    const timing = {
+      durationMinutes: time.durationMinutes,
+      bufferMinutes: check.interval.bufferMinutes,
+    };
+    const hold = dto.holdId ? await this.consumeOwnHold(tx, dto.holdId, actor, now) : null;
     const client = await this.resolveClient(tx, dto.client, actor);
     const appointment = await tx.appointment.create({
       data: {
@@ -259,7 +283,7 @@ export class BookingConfirmationService {
         fromStatus: null,
         toStatus: "Scheduled",
         actorUserId: actor.id,
-        note: "Atomic guided booking confirmation",
+        note: bookingDescription(check, "Atomic guided booking confirmation"),
       },
     });
     await tx.auditLog.create({
@@ -280,29 +304,13 @@ export class BookingConfirmationService {
           durationMinutes: timing.durationMinutes,
           bufferMinutes: timing.bufferMinutes,
           priority: dto.priority,
+          endsAtIso: endsAt.toISOString(),
           holdId: hold?.id ?? null,
+          bookingFlags: bookingFlags(check),
         },
-        description: "Appointment created atomically from guided booking",
+        description: bookingDescription(check, "Appointment created atomically from guided booking"),
       },
     });
-
-    if (hold) {
-      const consumed = await tx.bookingSlotHold.updateMany({
-        where: {
-          id: hold.id,
-          releasedAt: null,
-          consumedAt: null,
-          expiresAt: { gt: now },
-        },
-        data: { consumedAt: now },
-      });
-      if (consumed.count !== 1) {
-        throw this.conflict(
-          "HOLD_EXPIRED",
-          "The selected slot hold expired before confirmation.",
-        );
-      }
-    }
 
     const confirmationId = randomUUID();
     const response: ConfirmationResponse = {
@@ -325,6 +333,14 @@ export class BookingConfirmationService {
         identityReviewCreated: client.identityReviewCreated,
       },
       hold: hold ? { id: hold.id, status: "consumed" } : null,
+      check: {
+        result: check.result,
+        interval: check.interval,
+        flags: check.flags,
+        overlaps: check.overlaps,
+        warnings: check.warnings,
+        checkedAtIso: check.checkedAtIso,
+      },
       replayed: false,
     };
     await tx.bookingConfirmation.create({
@@ -657,112 +673,27 @@ export class BookingConfirmationService {
     };
   }
 
-  private async lockAndValidateHold(
+  /**
+   * Staff need no hold. An older client may still send its own hold; it is
+   * marked used so it stops showing as "held online". Never refuses.
+   */
+  private async consumeOwnHold(
     tx: Prisma.TransactionClient,
-    dto: ConfirmBookingDto,
+    holdId: string,
     actor: AuthSession,
     now: Date,
-    endsAt: Date,
-    bufferMinutes: number,
   ) {
-    const rows = await tx.$queryRaw<
-      Array<{
-        id: string;
-        draftId: string;
-        organizationId: string;
-        createdByUserId: string;
-        locationId: string;
-        providerId: string;
-        serviceId: string | null;
-        customProcedureName: string | null;
-        startsAt: Date;
-        endsAt: Date;
-        bufferMinutes: number;
-        expiresAt: Date;
-        releasedAt: Date | null;
-        consumedAt: Date | null;
-      }>
-    >(Prisma.sql`
-      SELECT
-        "id", "draftId", "organizationId", "createdByUserId",
-        "locationId", "providerId", "serviceId", "customProcedureName", "startsAt", "endsAt",
-        "bufferMinutes", "expiresAt", "releasedAt", "consumedAt"
-      FROM "BookingSlotHold"
-      WHERE "id" = ${dto.holdId}
-      FOR UPDATE
-    `);
-    const hold = rows[0];
-    if (!hold) {
-      throw this.conflict("HOLD_EXPIRED", "The selected hold is unavailable.");
-    }
-    if (hold.releasedAt) {
-      throw this.conflict("HOLD_RELEASED", "The selected hold was released.");
-    }
-    if (hold.consumedAt) {
-      throw this.conflict("HOLD_CONSUMED", "The selected hold was already used.");
-    }
-    if (hold.expiresAt <= now) {
-      throw this.conflict("HOLD_EXPIRED", "The selected hold expired.");
-    }
-    if (
-      hold.organizationId !== actor.organizationId ||
-      hold.createdByUserId !== actor.id ||
-      hold.draftId !== dto.draftId ||
-      hold.locationId !== dto.locationId ||
-      hold.providerId !== dto.providerId ||
-      (hold.serviceId ?? undefined) !== dto.serviceId ||
-      (hold.customProcedureName ?? undefined) !== dto.customProcedureName?.trim() ||
-      hold.startsAt.getTime() !== new Date(dto.startsAtIso).getTime() ||
-      hold.endsAt.getTime() !== endsAt.getTime() ||
-      hold.bufferMinutes !== bufferMinutes
-    ) {
-      throw this.conflict(
-        "HOLD_MISMATCH",
-        "The selected hold does not match this booking.",
-      );
-    }
-    return hold;
-  }
-
-  private async assertNoCompetingHold(
-    tx: Prisma.TransactionClient,
-    organizationId: string,
-    providerId: string,
-    startsAt: Date,
-    reservedEndsAt: Date,
-    now: Date,
-    ownHoldId?: string,
-  ) {
-    const holds = await tx.bookingSlotHold.findMany({
+    const consumed = await tx.bookingSlotHold.updateMany({
       where: {
-        organizationId,
-        providerId,
-        id: ownHoldId ? { not: ownHoldId } : undefined,
+        id: holdId,
+        organizationId: actor.organizationId,
+        createdByUserId: actor.id,
         releasedAt: null,
         consumedAt: null,
-        expiresAt: { gt: now },
-        startsAt: { lt: reservedEndsAt },
       },
-      select: {
-        startsAt: true,
-        endsAt: true,
-        bufferMinutes: true,
-      },
+      data: { consumedAt: now },
     });
-    if (
-      holds.some(
-        (hold) =>
-          startsAt <
-            new Date(
-              hold.endsAt.getTime() + hold.bufferMinutes * 60_000,
-            ) && hold.startsAt < reservedEndsAt,
-      )
-    ) {
-      throw this.conflict(
-        "SLOT_UNAVAILABLE",
-        "That time is temporarily held by another booking.",
-      );
-    }
+    return consumed.count === 1 ? { id: holdId } : null;
   }
 
   private async lockProvider(
@@ -778,10 +709,10 @@ export class BookingConfirmationService {
       FOR UPDATE
     `);
     if (rows.length !== 1) {
-      throw this.conflict(
-        "SLOT_UNAVAILABLE",
-        "The selected Provider is unavailable.",
-      );
+      throw new NotFoundException({
+        code: "NOT_FOUND",
+        message: "Doctor not found.",
+      });
     }
   }
 
@@ -858,11 +789,15 @@ export class BookingConfirmationService {
           providerId: dto.providerId,
           serviceId: dto.serviceId,
           customProcedureName: dto.customProcedureName?.trim(),
-          durationMinutes: dto.durationMinutes,
           startsAtIso: new Date(dto.startsAtIso).toISOString(),
+          // Start and end both count: same key with changed times is refused.
+          endsAtIso: dto.endsAtIso
+            ? new Date(dto.endsAtIso).toISOString()
+            : dto.durationMinutes !== undefined
+              ? new Date(new Date(dto.startsAtIso).getTime() + dto.durationMinutes * 60_000).toISOString()
+              : undefined,
           priority: dto.priority,
           notes: dto.notes?.trim() || undefined,
-          holdId: dto.holdId,
           client,
         }),
       )
@@ -891,38 +826,6 @@ export class BookingConfirmationService {
         code: "INVALID_CONFIRMATION",
         message: "Client match review version is required.",
       });
-    }
-  }
-
-  private async resolveEffectiveTiming(
-    tx: Prisma.TransactionClient,
-    dto: ConfirmBookingDto,
-    actor: AuthSession,
-  ) {
-    try {
-      return await this.scheduling.getEffectiveSlotTiming(
-        {
-          organizationId: actor.organizationId,
-          providerId: dto.providerId,
-          locationId: dto.locationId,
-          serviceId: dto.serviceId,
-          customProcedureName: dto.customProcedureName?.trim(),
-          durationMinutes: dto.durationMinutes,
-          startsAtIso: dto.startsAtIso,
-        },
-        tx,
-      );
-    } catch (error) {
-      if (
-        error instanceof BadRequestException ||
-        error instanceof ConflictException
-      ) {
-        throw this.conflict(
-          "AVAILABILITY_CHANGED",
-          "Provider, service, or availability details changed. Choose a time again.",
-        );
-      }
-      throw error;
     }
   }
 
@@ -957,21 +860,6 @@ export class BookingConfirmationService {
 
   private conflict(code: string, message: string) {
     return new ConflictException({ code, message });
-  }
-
-  private isProviderOverlap(error: unknown) {
-    const value =
-      error instanceof Error
-        ? `${error.message}:${JSON.stringify(
-            "meta" in error ? error.meta : {},
-          )}`
-        : error && typeof error === "object"
-          ? JSON.stringify(error)
-          : "";
-    return (
-      value.includes("Appointment_provider_time_no_overlap") ||
-      value.includes("23P01")
-    );
   }
 
   private isSerializationFailure(error: unknown) {

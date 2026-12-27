@@ -1,5 +1,6 @@
 "use client";
 
+import { ClockInput } from "@/components/workspace/clock-input";
 import { useState } from "react";
 import { CalendarRange } from "lucide-react";
 
@@ -112,7 +113,7 @@ function ProviderScheduleModal({
                   </option>
                 ))}
               </select>
-              <input
+              <ClockInput
                 className={inputClassName}
                 onChange={(event) =>
                   setAvailability((current) =>
@@ -121,10 +122,10 @@ function ProviderScheduleModal({
                     ),
                   )
                 }
-                type="time"
+               
                 value={entry.startsAtLocal}
               />
-              <input
+              <ClockInput
                 className={inputClassName}
                 onChange={(event) =>
                   setAvailability((current) =>
@@ -133,7 +134,7 @@ function ProviderScheduleModal({
                     ),
                   )
                 }
-                type="time"
+               
                 value={entry.endsAtLocal}
               />
               <input
@@ -193,7 +194,7 @@ function ProviderScheduleModal({
                     </option>
                   ))}
                 </select>
-                <input
+                <ClockInput
                   className={inputClassName}
                   onChange={(event) =>
                     setRecurringBlocks((current) =>
@@ -202,10 +203,10 @@ function ProviderScheduleModal({
                       ),
                     )
                   }
-                  type="time"
+                 
                   value={entry.startsAtLocal}
                 />
-                <input
+                <ClockInput
                   className={inputClassName}
                   onChange={(event) =>
                     setRecurringBlocks((current) =>
@@ -214,7 +215,7 @@ function ProviderScheduleModal({
                       ),
                     )
                   }
-                  type="time"
+                 
                   value={entry.endsAtLocal}
                 />
                 <input
@@ -284,7 +285,7 @@ function ProviderScheduleModal({
                 type="date"
                 value={dateKeyInTimeZone(NEPAL_TIME_ZONE, new Date(entry.startsAtIso))}
               />
-              <input
+              <ClockInput
                 className={inputClassName}
                 onChange={(event) =>
                   setBlockedTimes((current) =>
@@ -301,10 +302,10 @@ function ProviderScheduleModal({
                     ),
                   )
                 }
-                type="time"
+               
                 value={minutesToTimeInput(getMinutesInNepalFromIso(entry.startsAtIso))}
               />
-              <input
+              <ClockInput
                 className={inputClassName}
                 onChange={(event) =>
                   setBlockedTimes((current) =>
@@ -321,7 +322,7 @@ function ProviderScheduleModal({
                     ),
                   )
                 }
-                type="time"
+               
                 value={minutesToTimeInput(getMinutesInNepalFromIso(entry.endsAtIso))}
               />
               <input

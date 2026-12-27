@@ -910,11 +910,7 @@ function derivePatientStatus(
     return { label: "Overdue", tone: "danger" as const };
   }
 
-  if (nextAppointment?.status === "CheckedIn" || nextAppointment?.status === "InProgress") {
-    return { label: "In Chair", tone: "good" as const };
-  }
-
-  if (nextAppointment?.status === "Confirmed") {
+  if (nextAppointment?.status === "Confirmed" || nextAppointment?.status === "CheckedIn" || nextAppointment?.status === "InProgress") {
     return { label: "Confirmed", tone: "good" as const };
   }
 

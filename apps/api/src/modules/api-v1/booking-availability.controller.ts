@@ -24,6 +24,7 @@ import {
   RankedAvailabilityQueryDto,
 } from "./dto/booking-availability.dto";
 import { BookingBootstrapQueryDto } from "./dto/booking-bootstrap-query.dto";
+import { BookingCheckDto } from "./dto/booking-check.dto";
 import { ConfirmBookingDto } from "./dto/booking-confirmation.dto";
 import { LogPastAppointmentDto } from "./dto/log-past-appointment.dto";
 import { PastAppointmentService } from "./past-appointment.service";
@@ -93,6 +94,22 @@ export class BookingAvailabilityController {
         idempotencyKey ? { ...dto, idempotencyKey } : dto,
         authorization,
       ),
+      request.requestId,
+    );
+  }
+
+  /** Read-only overlap and hours check for staff booking (doc 64 §6.1). */
+  @Post("check")
+  async check(
+    @Body() dto: BookingCheckDto,
+    @Req() request: { requestId?: string },
+    @Res({ passthrough: true })
+    response: { setHeader(name: string, value: string): void },
+    @ServiceSession() authorization?: AuthSessionReference,
+  ) {
+    response.setHeader("Cache-Control", "private, no-store");
+    return v1Envelope(
+      await this.availability.check(dto, authorization),
       request.requestId,
     );
   }

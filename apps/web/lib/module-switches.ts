@@ -1,5 +1,3 @@
-import type { SessionUser } from "@/lib/domain";
-
 /**
  * Per-clinic module switches, read from the workspace bootstrap. The API is
  * the authority (it refuses calls to a switched-off module); the web hides
@@ -46,22 +44,10 @@ export function isPathEnabled(pathname: string, modules: ModuleSwitches) {
   return key ? modules[key] : true;
 }
 
-/** The clinic home screen for this user, given the clinic's switches. */
-export function workspaceHomeRoute(
-  user: Pick<SessionUser, "role" | "providerId">,
-  modules: ModuleSwitches,
-) {
-  if (user.providerId && ["Provider", "Assistant"].includes(user.role)) {
-    return modules.my_schedule ? "/my-schedule" : "/reservations";
-  }
-  return "/dashboard";
-}
+/** Today is the home screen for every clinic user (docs/55 step 2). */
+export const WORKSPACE_HOME_ROUTE = "/today";
 
 /** Where a hidden route should go instead, or null when the route is allowed. */
-export function hiddenRouteRedirect(
-  pathname: string,
-  user: Pick<SessionUser, "role" | "providerId">,
-  modules: ModuleSwitches,
-) {
-  return isPathEnabled(pathname, modules) ? null : workspaceHomeRoute(user, modules);
+export function hiddenRouteRedirect(pathname: string, modules: ModuleSwitches) {
+  return isPathEnabled(pathname, modules) ? null : WORKSPACE_HOME_ROUTE;
 }

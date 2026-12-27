@@ -5,6 +5,7 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  UnprocessableEntityException,
 } from "@nestjs/common";
 import { AppointmentStatus, Priority, Prisma } from "@prisma/client";
 
@@ -14,10 +15,18 @@ import {
   assertBookingActor,
   assertClinicOperator,
   assertClinicOperatorForLocation,
+  canSeeLocationDetails,
   effectiveRoleUnionForLocation,
 } from "../auth/authz";
+import { bookingDescription, bookingFlags } from "../scheduling/booking-audit";
+import {
+  displayAppointmentStatus,
+  normalizeStaffBookingTime,
+  roundUpToStep,
+} from "../scheduling/booking-time";
 import { PrismaService } from "../prisma/prisma.service";
 import { SchedulingService } from "../scheduling/scheduling.service";
+import { AdjustAppointmentTimeDto } from "./dto/adjust-appointment-time.dto";
 import { CreateAppointmentDto } from "./dto/create-appointment.dto";
 import { RescheduleAppointmentDto } from "./dto/reschedule-appointment.dto";
 import { ListDaySummariesDto } from "./dto/list-day-summaries.dto";
@@ -39,16 +48,20 @@ const recoveryStates = new Set<AppointmentStatus>([
   "Rescheduled",
 ]);
 
+// Staff see Booked → Confirmed → Completed (doc 64 §7). Old CheckedIn and
+// InProgress rows read as Confirmed and behave like it.
 const editableStatuses = new Set<AppointmentStatus>([
   "Scheduled",
   "Confirmed",
+  "CheckedIn",
+  "InProgress",
 ]);
 
 const allowedStatusTransitions: Readonly<Record<AppointmentStatus, readonly AppointmentStatus[]>> = {
-  Scheduled: ["Confirmed", "CheckedIn", "Cancelled", "NoShow"],
-  Confirmed: ["CheckedIn", "Cancelled", "NoShow"],
-  CheckedIn: ["InProgress", "Completed"],
-  InProgress: ["Completed"],
+  Scheduled: ["Confirmed", "Completed", "Cancelled", "NoShow"],
+  Confirmed: ["Completed", "Cancelled", "NoShow"],
+  CheckedIn: ["Completed", "Cancelled", "NoShow"],
+  InProgress: ["Completed", "Cancelled", "NoShow"],
   Completed: [],
   Cancelled: [],
   NoShow: [],
@@ -83,7 +96,10 @@ export class AppointmentsService {
           : query.providerId,
         customerId: query.customerId,
         locationId: query.locationId,
-        status: query.status as AppointmentStatus | undefined,
+        // "Confirmed" also finds old CheckedIn/InProgress rows, which read as Confirmed.
+        status: query.status === "Confirmed"
+          ? { in: ["Confirmed", "CheckedIn", "InProgress"] }
+          : query.status as AppointmentStatus | undefined,
         startsAt: {
           gte: query.fromIso ? new Date(query.fromIso) : undefined,
           lte: query.toIso ? new Date(query.toIso) : undefined,
@@ -179,19 +195,13 @@ export class AppointmentsService {
     assertBookingActor(session, dto.locationId, dto.providerId);
     this.assertSameOrganization(session.organizationId, dto.organizationId);
     const normalized = await this.validateAndNormalizeAppointment(dto);
+    this.assertNotPast(normalized.startsAt);
 
-    const appointment = await this.withProviderBookingConflictGuard(() => this.prisma.$transaction(async (tx) => {
-      await this.lockProviderForBooking(
-        tx,
-        dto.organizationId,
-        dto.providerId,
-      );
-      const holdId = await this.assertBookingHold(
-        tx,
-        dto,
-        normalized,
-        session.id,
-      );
+    const { appointment, check } = await this.prisma.$transaction(async (tx) => {
+      await this.lockProvidersForBooking(tx, dto.organizationId, [dto.providerId]);
+      // Inform, don't block (doc 64): the check reports overlaps and hours
+      // under the provider lock; it never refuses the booking.
+      const check = await this.checkInTransaction(tx, session, dto, normalized);
       const created = await tx.appointment.create({
         data: {
           id: dto.id,
@@ -203,7 +213,7 @@ export class AppointmentsService {
           startsAt: normalized.startsAt,
           endsAt: normalized.endsAt,
           durationMinutes: normalized.durationMinutes,
-          bufferMinutes: normalized.bufferMinutes,
+          bufferMinutes: check.interval.bufferMinutes,
           priority: dto.priority,
           status: "Scheduled",
           communicationState: "Unconfirmed",
@@ -224,29 +234,31 @@ export class AppointmentsService {
           action: "created",
           newValue: {
             ...dto,
+            endsAtIso: normalized.endsAt.toISOString(),
             resourceId: normalized.resourceId ?? null,
             durationMinutes: normalized.durationMinutes,
-            bufferMinutes: normalized.bufferMinutes,
+            bufferMinutes: check.interval.bufferMinutes,
+            bookingFlags: bookingFlags(check),
           } as Prisma.InputJsonObject,
-          description: "Appointment created from Nest API",
+          description: bookingDescription(check, "Appointment created from Nest API"),
         },
       });
 
-      if (holdId) {
-        await this.consumeBookingHold(tx, holdId);
+      if (dto.holdId) {
+        await this.consumeOwnHold(tx, dto.holdId, session.id, dto.organizationId);
       }
 
-      return created;
-    }));
+      return { appointment: created, check };
+    });
 
     this.scheduling.invalidateAppointmentPlanning({
       organizationId: dto.organizationId,
       providerIds: [dto.providerId],
-      dateKeys: [getNepalAdDateKeyFromIso(dto.startsAtIso)],
+      dateKeys: [normalized.dateKey],
       locationId: dto.locationId,
     });
 
-    return { id: appointment.id };
+    return { id: appointment.id, check };
   }
 
   async update(id: string, dto: UpdateAppointmentDto, authorization?: string) {
@@ -296,8 +308,15 @@ export class AppointmentsService {
     }
 
     const normalized = await this.validateAndNormalizeAppointment(dto, id);
+    if (normalized.endsAt.getTime() !== existing.endsAt.getTime()) {
+      throw new BadRequestException(
+        "Changing the time uses adjust-time or the reschedule command",
+      );
+    }
 
-    const updated = await this.withProviderBookingConflictGuard(() => this.prisma.$transaction(async (tx) => {
+    const { appointment: updated, check } = await this.prisma.$transaction(async (tx) => {
+      await this.lockProvidersForBooking(tx, dto.organizationId, [dto.providerId]);
+      const check = await this.checkInTransaction(tx, session, dto, normalized, [id]);
       await tx.appointmentService.deleteMany({ where: { appointmentId: id } });
 
       const appointment = await tx.appointment.update({
@@ -310,7 +329,7 @@ export class AppointmentsService {
           startsAt: normalized.startsAt,
           endsAt: normalized.endsAt,
           durationMinutes: normalized.durationMinutes,
-          bufferMinutes: normalized.bufferMinutes,
+          bufferMinutes: check.interval.bufferMinutes,
           priority: dto.priority,
           notes: dto.notes,
           customProcedureName: dto.customProcedureName?.trim() || null,
@@ -348,14 +367,14 @@ export class AppointmentsService {
             ...dto,
             resourceId: normalized.resourceId ?? null,
             durationMinutes: normalized.durationMinutes,
-            bufferMinutes: normalized.bufferMinutes,
+            bufferMinutes: check.interval.bufferMinutes,
           } as Prisma.InputJsonObject,
           description: "Appointment updated",
         },
       });
 
-      return appointment;
-    }));
+      return { appointment, check };
+    });
 
     this.scheduling.invalidateAppointmentPlanning({
       organizationId: dto.organizationId,
@@ -367,7 +386,7 @@ export class AppointmentsService {
       locationId: dto.locationId ?? existing.locationId ?? undefined,
     });
 
-    return { id: updated.id };
+    return { id: updated.id, check };
   }
 
   async delete(id: string, authorization?: string) {
@@ -462,6 +481,12 @@ export class AppointmentsService {
         "Use the governed reschedule command so the original appointment and validated successor remain linked",
       );
     }
+    if (dto.status === "CheckedIn" || dto.status === "InProgress") {
+      throw new BadRequestException({
+        code: "STATUS_NOT_USED",
+        message: "Check in and In progress are no longer used. Mark the visit Completed when it is done.",
+      });
+    }
     if (dto.status === "FollowUpRequired") {
       throw new BadRequestException(
         "Follow-up requirement is recorded as a linked task, not an appointment status",
@@ -552,12 +577,19 @@ export class AppointmentsService {
     return this.updateStatus(id, { status: "Confirmed", note: reason }, authorization);
   }
 
-  async checkIn(id: string, reason?: string, authorization?: string) {
-    return this.updateStatus(id, { status: "CheckedIn", note: reason }, authorization);
+  /** Check-in and In progress are no longer part of the staff flow (doc 64 §7). */
+  async checkIn(_id: string, _reason?: string, _authorization?: string): Promise<{ ok: true }> {
+    throw new BadRequestException({
+      code: "STATUS_NOT_USED",
+      message: "Check in is no longer used. Mark the visit Completed when it is done.",
+    });
   }
 
-  async start(id: string, reason?: string, authorization?: string) {
-    return this.updateStatus(id, { status: "InProgress", note: reason }, authorization);
+  async start(_id: string, _reason?: string, _authorization?: string): Promise<{ ok: true }> {
+    throw new BadRequestException({
+      code: "STATUS_NOT_USED",
+      message: "In progress is no longer used. Mark the visit Completed when it is done.",
+    });
   }
 
   async complete(id: string, reason?: string, authorization?: string) {
@@ -584,8 +616,8 @@ export class AppointmentsService {
     });
     if (!existing) throw new NotFoundException("Appointment not found");
     this.assertLifecycleAuthority(session, existing, "Rescheduled");
-    if (!["Scheduled", "Confirmed"].includes(existing.status)) {
-      throw new BadRequestException("Only scheduled or confirmed appointments can be rescheduled");
+    if (!editableStatuses.has(existing.status)) {
+      throw new BadRequestException("Only booked or confirmed appointments can be rescheduled");
     }
     const [invoiceCount, paymentCount] = await Promise.all([
       this.prisma.invoice.count({ where: { appointmentId: id } }),
@@ -600,25 +632,17 @@ export class AppointmentsService {
     // The successor may overlap its own original slot (for example a 15-minute
     // shift). All other appointments remain part of conflict validation.
     const normalized = await this.validateAndNormalizeAppointment(dto, id);
-    const successor = await this.withProviderBookingConflictGuard(() => this.prisma.$transaction(async (tx) => {
-      await this.lockProviderForBooking(
-        tx,
-        dto.organizationId,
-        dto.providerId,
-      );
-      const holdId = await this.assertBookingHold(
-        tx,
-        dto,
-        normalized,
-        session.id,
-      );
+    this.assertNotPast(normalized.startsAt);
+    const { successor, check } = await this.prisma.$transaction(async (tx) => {
+      await this.lockProvidersForBooking(tx, dto.organizationId, [dto.providerId]);
+      const check = await this.checkInTransaction(tx, session, dto, normalized, [id]);
       // Claim the original inside the same transaction as successor creation.
       // Concurrent reschedules must not create two successors for one visit.
       const claimed = await tx.appointment.updateMany({
         where: {
           id,
           organizationId: session.organizationId,
-          status: { in: ["Scheduled", "Confirmed"] },
+          status: { in: [...editableStatuses] },
         },
         data: { status: "Rescheduled", cancellationReason: dto.reason.trim() },
       });
@@ -635,7 +659,7 @@ export class AppointmentsService {
           startsAt: normalized.startsAt,
           endsAt: normalized.endsAt,
           durationMinutes: normalized.durationMinutes,
-          bufferMinutes: normalized.bufferMinutes,
+          bufferMinutes: check.interval.bufferMinutes,
           priority: dto.priority,
           status: "Scheduled",
           communicationState: "Unconfirmed",
@@ -673,15 +697,21 @@ export class AppointmentsService {
           entityId: id,
           action: "rescheduled",
           oldValue: { status: existing.status, startsAtIso: existing.startsAt.toISOString() },
-          newValue: { successorAppointmentId: created.id, reason: dto.reason.trim(), startsAtIso: normalized.startsAt.toISOString() },
-          description: "Appointment rescheduled with a linked successor",
+          newValue: {
+            successorAppointmentId: created.id,
+            reason: dto.reason.trim(),
+            startsAtIso: normalized.startsAt.toISOString(),
+            endsAtIso: normalized.endsAt.toISOString(),
+            bookingFlags: bookingFlags(check),
+          },
+          description: bookingDescription(check, "Appointment rescheduled with a linked successor"),
         },
       });
-      if (holdId) {
-        await this.consumeBookingHold(tx, holdId);
+      if (dto.holdId) {
+        await this.consumeOwnHold(tx, dto.holdId, session.id, dto.organizationId);
       }
-      return created;
-    }));
+      return { successor: created, check };
+    });
 
     this.scheduling.invalidateAppointmentPlanning({
       organizationId: dto.organizationId,
@@ -692,7 +722,164 @@ export class AppointmentsService {
       ],
       locationId: dto.locationId ?? existing.locationId ?? undefined,
     });
-    return { originalAppointmentId: id, successorAppointmentId: successor.id };
+    return { originalAppointmentId: id, successorAppointmentId: successor.id, check };
+  }
+
+  /**
+   * One-tap time fixes change the visit in place (owner Q3); the audit log keeps
+   * the old and new times. Reschedule-with-reason stays for client moves.
+   */
+  async adjustTime(id: string, dto: AdjustAppointmentTimeDto, authorization?: string) {
+    const session = await this.auth.requireSession(authorization);
+    const existing = await this.prisma.appointment.findFirst({
+      where: { id, organizationId: session.organizationId },
+      select: {
+        id: true,
+        organizationId: true,
+        locationId: true,
+        customerId: true,
+        providerId: true,
+        startsAt: true,
+        endsAt: true,
+        durationMinutes: true,
+        bufferMinutes: true,
+        status: true,
+        updatedAt: true,
+        services: { select: { serviceId: true } },
+      },
+    });
+    if (!existing) {
+      throw new NotFoundException({ code: "NOT_FOUND", message: "Appointment not found" });
+    }
+    const providerId = dto.providerId ?? existing.providerId;
+    assertBookingActor(session, existing.locationId, existing.providerId);
+    assertBookingActor(session, existing.locationId, providerId);
+    if (!editableStatuses.has(existing.status)) {
+      throw new BadRequestException("Only booked or confirmed visits can change time");
+    }
+    const [invoiceCount, paymentCount] = await Promise.all([
+      this.prisma.invoice.count({ where: { appointmentId: id } }),
+      this.prisma.payment.count({ where: { appointmentId: id } }),
+    ]);
+    if (invoiceCount || paymentCount) {
+      throw new BadRequestException(
+        "Appointments with billing history need an authorized billing decision before changing time",
+      );
+    }
+    if (providerId !== existing.providerId) {
+      const provider = await this.prisma.provider.findFirst({
+        where: { id: providerId, organizationId: session.organizationId },
+        select: { id: true },
+      });
+      if (!provider) throw new NotFoundException({ code: "NOT_FOUND", message: "Doctor not found." });
+    }
+    const time = normalizeStaffBookingTime(dto);
+    this.assertNotPast(time.startsAt);
+    if (dto.expectedUpdatedAtIso && new Date(dto.expectedUpdatedAtIso).getTime() !== existing.updatedAt.getTime()) {
+      throw new ConflictException({ code: "APPOINTMENT_CHANGED", message: "This appointment has changed. Refresh and try again." });
+    }
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      await this.lockProvidersForBooking(tx, session.organizationId, [existing.providerId, providerId]);
+      const check = await this.scheduling.checkStaffBooking(
+        {
+          organizationId: session.organizationId,
+          locationId: existing.locationId ?? undefined,
+          providerId,
+          startsAt: time.startsAt,
+          endsAt: time.endsAt,
+          dateKey: time.dateKey,
+          clientId: existing.customerId,
+          serviceId: existing.services[0]?.serviceId,
+          excludeAppointmentIds: [id],
+          canSeeLocation: (locationId) => canSeeLocationDetails(session, locationId),
+        },
+        tx,
+      );
+      const changed = await tx.appointment.updateMany({
+        where: {
+          id,
+          organizationId: session.organizationId,
+          status: existing.status,
+          updatedAt: existing.updatedAt,
+        },
+        data: {
+          providerId,
+          startsAt: time.startsAt,
+          endsAt: time.endsAt,
+          durationMinutes: time.durationMinutes,
+          bufferMinutes: check.interval.bufferMinutes,
+        },
+      });
+      if (changed.count !== 1) {
+        throw new ConflictException({ code: "APPOINTMENT_CHANGED", message: "This appointment has changed. Refresh and try again." });
+      }
+      const oldValue = {
+        providerId: existing.providerId,
+        startsAtIso: existing.startsAt.toISOString(),
+        endsAtIso: existing.endsAt.toISOString(),
+        durationMinutes: existing.durationMinutes,
+      };
+      const newValue = {
+        providerId,
+        startsAtIso: time.startsAt.toISOString(),
+        endsAtIso: time.endsAt.toISOString(),
+        durationMinutes: time.durationMinutes,
+        bookingFlags: bookingFlags(check),
+      };
+      const description = bookingDescription(check, "Time adjusted");
+      await tx.workflowEvent.create({
+        data: {
+          organizationId: session.organizationId,
+          appointmentId: id,
+          fromStatus: existing.status,
+          toStatus: existing.status,
+          actorUserId: session.id,
+          note: description,
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          organizationId: session.organizationId,
+          actorId: session.id,
+          entityType: "appointment",
+          entityId: id,
+          action: "time_adjusted",
+          oldValue,
+          newValue,
+          description,
+        },
+      });
+      const updated = await tx.appointment.findFirst({
+        where: { id, organizationId: session.organizationId },
+        select: { updatedAt: true },
+      });
+      return { check, updatedAt: updated?.updatedAt ?? new Date() };
+    });
+
+    this.scheduling.invalidateAppointmentPlanning({
+      organizationId: session.organizationId,
+      providerIds: [...new Set([existing.providerId, providerId])],
+      dateKeys: [...new Set([
+        getNepalAdDateKeyFromIso(existing.startsAt.toISOString()),
+        time.dateKey,
+      ])],
+      locationId: existing.locationId ?? undefined,
+    });
+
+    return {
+      appointment: {
+        id,
+        providerId,
+        status: displayAppointmentStatus(existing.status),
+        startsAtIso: time.startsAt.toISOString(),
+        endsAtIso: time.endsAt.toISOString(),
+        durationMinutes: time.durationMinutes,
+        bufferMinutes: result.check.interval.bufferMinutes,
+        updatedAtIso: result.updatedAt.toISOString(),
+      },
+      check: result.check,
+    };
   }
 
   private assertLifecycleAuthority(
@@ -777,15 +964,9 @@ export class AppointmentsService {
             },
           },
         }),
-        customProcedureName ? this.scheduling.getEffectiveSlotTiming({
-          organizationId: dto.organizationId,
-          providerId: dto.providerId,
-          locationId: dto.locationId,
-          customProcedureName,
-          durationMinutes: dto.durationMinutes,
-          startsAtIso: dto.startsAtIso,
-          excludeAppointmentId,
-        }).then((timing) => ({ serviceBufferMinutes: timing.bufferMinutes })) : this.scheduling.getServiceTiming({
+        customProcedureName
+          ? Promise.resolve({ durationMinutes: 0, serviceBufferMinutes: 0 })
+          : this.scheduling.getServiceTiming({
           organizationId: dto.organizationId,
           providerId: dto.providerId,
           locationId: dto.locationId,
@@ -809,29 +990,22 @@ export class AppointmentsService {
       throw new ConflictException("Selected provider is inactive");
     }
 
-    // Service timing supplies defaults and eligibility, while staff may choose
-    // a custom appointment period. Never silently expand that chosen period.
-    const durationMinutes = dto.durationMinutes;
-    if (!Number.isInteger(durationMinutes) || durationMinutes < 15 || durationMinutes > 1440 || durationMinutes % 15 !== 0) {
-      throw new BadRequestException("Appointment duration must be 15-1440 minutes in 15-minute increments");
-    }
-    const bufferMinutes = Math.max(dto.bufferMinutes, timing.serviceBufferMinutes);
-    const endsAt = new Date(startsAt.getTime() + durationMinutes * 60_000);
-    await this.scheduling.assertSlotAvailable({
-      organizationId: dto.organizationId,
-      providerId: dto.providerId,
-      locationId: dto.locationId,
+    // Staff choose start and end in 5-minute steps; a catalog preset only
+    // fills the length when an older client sends neither (doc 64 §1).
+    const time = normalizeStaffBookingTime({
       startsAtIso: dto.startsAtIso,
-      durationMinutes,
-      bufferMinutes,
-      excludeAppointmentId,
+      endsAtIso: dto.endsAtIso,
+      durationMinutes: dto.durationMinutes ?? (!dto.endsAtIso && timing.durationMinutes
+        ? roundUpToStep(timing.durationMinutes)
+        : undefined),
     });
 
     return {
-      startsAt,
-      endsAt,
-      durationMinutes,
-      bufferMinutes,
+      startsAt: time.startsAt,
+      endsAt: time.endsAt,
+      durationMinutes: time.durationMinutes,
+      dateKey: time.dateKey,
+      minimumBufferMinutes: dto.bufferMinutes,
       resourceId,
     };
   }
@@ -870,143 +1044,73 @@ export class AppointmentsService {
     return resource?.id;
   }
 
-  private async withProviderBookingConflictGuard<T>(operation: () => Promise<T>) {
-    try {
-      return await operation();
-    } catch (error) {
-      if (this.isProviderOverlapConstraintError(error)) {
-        throw new ConflictException("Slot no longer available for the selected provider");
-      }
-      throw error;
-    }
-  }
-
-  private async lockProviderForBooking(
+  /** Locks each doctor row in a fixed order, so bookings per doctor run one at a time. */
+  private async lockProvidersForBooking(
     tx: Prisma.TransactionClient,
     organizationId: string,
-    providerId: string,
+    providerIds: string[],
   ) {
-    const rows = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
-      SELECT "id"
-      FROM "Provider"
-      WHERE "id" = ${providerId}
-        AND "organizationId" = ${organizationId}
-      FOR UPDATE
-    `);
-    if (rows.length !== 1) {
-      throw new BadRequestException("Invalid organization or provider");
-    }
-  }
-
-  private async assertBookingHold(
-    tx: Prisma.TransactionClient,
-    dto: CreateAppointmentDto | RescheduleAppointmentDto,
-    normalized: {
-      startsAt: Date;
-      endsAt: Date;
-      durationMinutes: number;
-      bufferMinutes: number;
-    },
-    actorId: string,
-  ) {
-    const nowRows = await tx.$queryRaw<Array<{ now: Date }>>(
-      Prisma.sql`SELECT CURRENT_TIMESTAMP AS "now"`,
-    );
-    const transactionNow = nowRows[0]?.now ?? new Date();
-    const activeHolds = await tx.bookingSlotHold.findMany({
-      where: {
-        organizationId: dto.organizationId,
-        providerId: dto.providerId,
-        releasedAt: null,
-        consumedAt: null,
-        expiresAt: { gt: transactionNow },
-      },
-    });
-    const requestedEnd = new Date(
-      normalized.endsAt.getTime() + normalized.bufferMinutes * 60_000,
-    );
-    const overlapsRequestedTime = activeHolds.filter((hold) =>
-      normalized.startsAt <
-        new Date(
-          hold.endsAt.getTime() + hold.bufferMinutes * 60_000,
-        ) && hold.startsAt < requestedEnd,
-    );
-
-    if (!dto.holdId) {
-      if (overlapsRequestedTime.length) {
-        throw new ConflictException(
-          "This time is temporarily held by another booking",
-        );
+    for (const providerId of [...new Set(providerIds)].sort()) {
+      const rows = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+        SELECT "id"
+        FROM "Provider"
+        WHERE "id" = ${providerId}
+          AND "organizationId" = ${organizationId}
+        FOR UPDATE
+      `);
+      if (rows.length !== 1) {
+        throw new NotFoundException({ code: "NOT_FOUND", message: "Doctor not found." });
       }
-      return null;
     }
-
-    const ownHold = activeHolds.find((hold) => hold.id === dto.holdId);
-    if (
-      !ownHold ||
-      ownHold.createdByUserId !== actorId ||
-      ownHold.locationId !== dto.locationId ||
-      (ownHold.serviceId ?? undefined) !== dto.serviceIds[0] ||
-      (ownHold.customProcedureName ?? undefined) !== (dto.customProcedureName?.trim() || undefined) ||
-      dto.serviceIds.length > 1 ||
-      ownHold.startsAt.getTime() !== normalized.startsAt.getTime() ||
-      ownHold.endsAt.getTime() !== normalized.endsAt.getTime() ||
-      ownHold.bufferMinutes !== normalized.bufferMinutes
-    ) {
-      throw new ConflictException(
-        "The selected slot hold expired or no longer matches this booking",
-      );
-    }
-    if (overlapsRequestedTime.some((hold) => hold.id !== ownHold.id)) {
-      throw new ConflictException(
-        "The selected time is no longer available",
-      );
-    }
-    return ownHold.id;
   }
 
-  private async consumeBookingHold(
+  private checkInTransaction(
+    tx: Prisma.TransactionClient,
+    session: Parameters<typeof canSeeLocationDetails>[0],
+    dto: CreateAppointmentDto,
+    normalized: { startsAt: Date; endsAt: Date; dateKey: string; minimumBufferMinutes?: number },
+    excludeAppointmentIds?: string[],
+  ) {
+    return this.scheduling.checkStaffBooking(
+      {
+        organizationId: dto.organizationId,
+        locationId: dto.locationId,
+        providerId: dto.providerId,
+        startsAt: normalized.startsAt,
+        endsAt: normalized.endsAt,
+        dateKey: normalized.dateKey,
+        clientId: dto.customerId,
+        serviceId: dto.serviceIds[0],
+        minimumBufferMinutes: normalized.minimumBufferMinutes,
+        excludeAppointmentIds,
+        excludeHoldsOfUserId: typeof session === "string" ? undefined : (session as { id?: string }).id,
+        canSeeLocation: (locationId) => canSeeLocationDetails(session, locationId),
+      },
+      tx,
+    );
+  }
+
+  /** Owner rule (doc 64 Q2): a start in the past always uses the past-booking flow. */
+  private assertNotPast(startsAt: Date) {
+    if (startsAt.getTime() < Date.now()) {
+      throw new UnprocessableEntityException({
+        code: "PAST_TIME",
+        message: "This time has passed. Log it as a past booking instead.",
+      });
+    }
+  }
+
+  /** Staff need no hold; an older client's own hold is marked used. Never refuses. */
+  private async consumeOwnHold(
     tx: Prisma.TransactionClient,
     holdId: string,
+    actorId: string,
+    organizationId: string,
   ) {
-    const nowRows = await tx.$queryRaw<Array<{ now: Date }>>(
-      Prisma.sql`SELECT CURRENT_TIMESTAMP AS "now"`,
-    );
-    const transactionNow = nowRows[0]?.now ?? new Date();
-    const consumed = await tx.bookingSlotHold.updateMany({
-      where: {
-        id: holdId,
-        releasedAt: null,
-        consumedAt: null,
-        expiresAt: { gt: transactionNow },
-      },
-      data: { consumedAt: transactionNow },
+    await tx.bookingSlotHold.updateMany({
+      where: { id: holdId, organizationId, createdByUserId: actorId, releasedAt: null, consumedAt: null },
+      data: { consumedAt: new Date() },
     });
-    if (consumed.count !== 1) {
-      throw new ConflictException(
-        "The selected slot hold expired or was released",
-      );
-    }
-  }
-
-  private isProviderOverlapConstraintError(error: unknown) {
-    const message = error instanceof Error ? error.message : "";
-    const code =
-      error && typeof error === "object" && "code" in error
-        ? String((error as { code?: unknown }).code)
-        : "";
-    const meta =
-      error && typeof error === "object" && "meta" in error
-        ? JSON.stringify((error as { meta?: unknown }).meta)
-        : "";
-
-    return (
-      message.includes("Appointment_provider_time_no_overlap") ||
-      message.includes("23P01") ||
-      message.toLowerCase().includes("exclusion constraint") ||
-      meta.includes("Appointment_provider_time_no_overlap") ||
-      (code === "P2004" && meta.toLowerCase().includes("constraint"))
-    );
   }
 
   private mapAppointment(appointment: {
@@ -1062,7 +1166,7 @@ export class AppointmentsService {
       endsAtIso: appointment.endsAt.toISOString(),
       durationMinutes: appointment.durationMinutes,
       bufferMinutes: appointment.bufferMinutes,
-      status: appointment.status,
+      status: displayAppointmentStatus(appointment.status),
       priority: appointment.priority,
       chair: appointment.resource?.name ?? undefined,
       notes: appointment.notes ?? "",

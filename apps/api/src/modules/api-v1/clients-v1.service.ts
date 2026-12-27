@@ -174,7 +174,8 @@ export class ClientsV1Service {
     const [appointments, followUps, invoices, communications, openFollowUps, latestCompletedVisit] = await Promise.all([
       this.prisma.appointment.findMany({
         where: { customerId: id, organizationId: actor.organizationId },
-        select: { id: true, startsAt: true, status: true, locationId: true, providerId: true, cancellationReason: true, customProcedureName: true, provider: { select: { displayName: true } } },
+        select: { id: true, startsAt: true, status: true, locationId: true, providerId: true, cancellationReason: true, customProcedureName: true, provider: { select: { displayName: true } },
+          session: { select: { visitSummary: true, clinicalNotes: true, followUpDate: true } } },
         orderBy: { startsAt: "desc" },
         take: 15,
       }),
@@ -214,9 +215,8 @@ export class ClientsV1Service {
         id: `appointment:${item.id}`,
         atIso: item.startsAt.toISOString(),
         kind: "appointment",
-        title: `${item.status} appointment${item.customProcedureName ? " · " + item.customProcedureName : ""}`,
-        detail: item.status === "Cancelled" && item.cancellationReason
-          ? `${item.provider.displayName} · ${item.cancellationReason}` : item.provider.displayName,
+        title: visitTimelineTitle(item),
+        detail: visitTimelineDetail(item),
       })),
       ...followUps.map((item) => ({
         id: `follow-up:${item.id}`,
@@ -1783,4 +1783,35 @@ export class ClientsV1Service {
     }
     return actor;
   }
+}
+
+type TimelineVisit = {
+  status: string;
+  customProcedureName: string | null;
+  cancellationReason: string | null;
+  provider: { displayName: string };
+  session?: { visitSummary: string | null; clinicalNotes: string | null; followUpDate: Date | null } | null;
+};
+
+/** Staff see Booked → Confirmed → Completed; old check-in/in-progress rows read as Confirmed. */
+export function visitStatusLabel(status: string) {
+  if (status === "Scheduled") return "Booked";
+  if (status === "CheckedIn" || status === "InProgress") return "Confirmed";
+  if (status === "NoShow") return "No-show";
+  return status;
+}
+
+/** Visit history row: the visit record's procedure wins over the booked one (doc 55 §3). */
+export function visitTimelineTitle(item: TimelineVisit) {
+  const procedure = item.session?.visitSummary?.trim() || item.customProcedureName;
+  return `${visitStatusLabel(item.status)} appointment${procedure ? " · " + procedure : ""}`;
+}
+
+export function visitTimelineDetail(item: TimelineVisit) {
+  if (item.status === "Cancelled" && item.cancellationReason) return `${item.provider.displayName} · ${item.cancellationReason}`;
+  const parts = [item.provider.displayName];
+  const note = item.session?.clinicalNotes?.trim();
+  if (note) parts.push(note.length > 280 ? note.slice(0, 279) + "…" : note);
+  if (item.session?.followUpDate) parts.push("Follow-up " + item.session.followUpDate.toISOString().slice(0, 10));
+  return parts.join(" · ");
 }

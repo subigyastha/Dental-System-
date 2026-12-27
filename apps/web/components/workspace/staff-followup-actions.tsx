@@ -8,19 +8,20 @@ import { clinicDateTime } from "@/lib/followup-work";
 import { staffFollowupDate } from "@/lib/staff-followup";
 import { defaultCallPreset, followupCallPresets, safetyNetDate } from "@/lib/followup-presets";
 import { Drawer, Field, inputClassName, textareaClassName } from "./elements";
+import { WhatsappButton, type WhatsappContext } from "./whatsapp-action";
 
 const ANSWERED_NOTES = ["Will book an appointment", "Doing well, no pain", "Will call back", "Not interested for now"];
 const NO_ANSWER_NOTES = ["Ringing, no answer", "Phone switched off", "Busy, call later", "Wrong number"];
 
 export type StaffFollowupContext = { customerId: string; appointmentId?: string | null; name: string; taskId?: string; updatedAtIso?: string; dueAtIso?: string; dateOnly?: boolean | null; reason?: string };
 
-export function StaffFollowupActions({ context, scheduleContext, canManage = true }: { context: StaffFollowupContext; scheduleContext?: StaffFollowupContext; canManage?: boolean }) {
+export function StaffFollowupActions({ context, scheduleContext, canManage = true, whatsapp }: { context: StaffFollowupContext; scheduleContext?: StaffFollowupContext; canManage?: boolean; whatsapp?: WhatsappContext }) {
   const [action, setAction] = useState<"log" | "schedule" | null>(null);
   const [notice, setNotice] = useState("");
   const noticeRef = useRef<HTMLParagraphElement>(null);
   if (!canManage) return <p className="text-xs text-[var(--text-muted)]">This record is read-only for follow-ups.</p>;
   return <div className="space-y-2">
-    <div className="flex flex-wrap gap-2 [&_button]:h-auto [&_button]:min-h-10 [&_button]:max-w-full [&_button]:whitespace-normal [&_button]:py-2"><Button variant="secondary" onClick={() => { setNotice(""); setAction("log"); }}>Log follow-up</Button><Button variant="ghost" onClick={() => { setNotice(""); setAction("schedule"); }}>Schedule follow-up</Button></div>
+    <div className="flex flex-wrap gap-2 [&_button]:h-auto [&_button]:min-h-10 [&_button]:max-w-full [&_button]:whitespace-normal [&_button]:py-2"><Button variant="secondary" onClick={() => { setNotice(""); setAction("log"); }}>Log follow-up</Button><Button variant="ghost" onClick={() => { setNotice(""); setAction("schedule"); }}>Schedule follow-up</Button>{whatsapp ? <WhatsappButton context={whatsapp} onSaved={message => { setNotice(message); window.requestAnimationFrame(() => noticeRef.current?.focus()); }} /> : null}</div>
     {notice ? <p ref={noticeRef} tabIndex={-1} role="status" className="text-sm">{notice}</p> : null}
     {action ? <StaffFollowupDialog action={action} context={action === "schedule" ? scheduleContext ?? context : context} onClose={() => setAction(null)} onSaved={() => {
       setAction(null); setNotice(action === "log" ? "Call saved." : "Follow-up scheduled.");
