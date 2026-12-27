@@ -59,7 +59,7 @@ export function createStaffMember(organizationId: string, draft: StaffDraft) {
   return apiFetchJson<StaffMember>("/staff", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ organizationId, ...draft }),
+    body: JSON.stringify({ organizationId, ...draft, email: draft.email.trim() || undefined }),
   });
 }
 
@@ -71,7 +71,7 @@ export function updateStaffMember(
   return apiFetchJson<StaffMember>(`/staff/${encodeURIComponent(staffId)}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ organizationId, ...draft, password: undefined }),
+    body: JSON.stringify({ organizationId, ...draft, email: draft.email.trim() || undefined, password: undefined }),
   });
 }
 

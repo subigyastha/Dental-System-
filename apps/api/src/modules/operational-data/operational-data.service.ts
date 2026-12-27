@@ -1,3 +1,4 @@
+import { displayAppointmentStatus } from "../scheduling/booking-time";
 import { Inject, Injectable } from "@nestjs/common";
 
 import { mapProviderToClient } from "../../lib/map-provider";
@@ -180,7 +181,7 @@ export class OperationalDataService {
         startsAtIso: appointment.startsAt.toISOString(),
         durationMinutes: appointment.durationMinutes,
         bufferMinutes: appointment.bufferMinutes,
-        status: appointment.status,
+        status: displayAppointmentStatus(appointment.status),
         priority: appointment.priority,
         chair: appointment.resource?.name ?? "Unassigned resource",
         notes: appointment.notes ?? "",

@@ -1,12 +1,18 @@
 "use client";
 
-import { CalendarClock, Search } from "lucide-react";
+import { appointmentStatusLabel } from "@/lib/appointment-workflow";
+import { bookedOutcome, closeOpenFollowup } from "@/lib/followup-close";
+import { BookingCheckStatus, DayStrip, TimeRangeFields, useBookingCheck } from "./booking-time-fields";
+import { bookButtonLabel, clinicDateKey, clinicIso, clinicMinutes, clinicTime, newOverlapsSince, type BookingCheck, type BookingCheckSuggestion } from "@/lib/booking-check";
+import { ProcedurePicker } from "./guided-quick-book-flow";
+import { appointmentWhenLabel } from "@/lib/appointment-change";
+import { Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { DualCalendarDatePicker } from "@/components/calendar-ui";
 import { KoiInlineLoader } from "@/components/koi-loader";
 import { Button } from "@/components/ui";
-import { apiFetchJson } from "@/lib/api-client";
+import { apiFetchJson, ApiRequestError } from "@/lib/api-client";
 import type { BookingBootstrap } from "@/lib/booking-bootstrap";
 import { buildNepalIsoFromDateAndTime, dateKeyInTimeZone, getMinutesInNepalFromIso, NEPAL_TIME_ZONE } from "@/lib/calendar";
 import { isProviderTimeConflict } from "@/lib/booking-error";
@@ -31,13 +37,11 @@ import type {
   Appointment,
   Customer,
   CustomerMatch,
-  Priority,
   Provider,
   ProviderSlot,
   Service,
 } from "@/lib/domain";
 
-const priorityOptions: Priority[] = ["Low", "Normal", "High", "Urgent"];
 const noLegacyProviders: Provider[] = [];
 const noLegacyServices: Service[] = [];
 type ClientMode = "existing" | "new";
@@ -99,6 +103,8 @@ export function AppointmentBookingModal({
     setCalendarMode,
     rescheduleAppointment,
     updateAppointment,
+    adjustAppointmentTime,
+    showHeadsUp,
   } = useWorkspaceApp();
 
   const useLegacyReferences = Boolean(initialAppointment) || mode !== "book";
@@ -178,17 +184,34 @@ export function AppointmentBookingModal({
   const [procedureMode, setProcedureMode] = useState<"catalog" | "custom">(initialAppointment?.customProcedureName ? "custom" : "catalog");
   const [customProcedureName, setCustomProcedureName] = useState(initialAppointment?.customProcedureName ?? "");
   const isCustomProcedure = procedureMode === "custom";
-  const [dateKey, setDateKey] = useState(initialDate ?? selectedDate);
-  const [bookingPath, setBookingPath] = useState<BookingPath>(
-    mode === "reschedule" ? "availability" : "direct",
+  const originalDateKey = initialAppointment
+    ? dateKeyInTimeZone(NEPAL_TIME_ZONE, new Date(initialAppointment.startsAtIso))
+    : "";
+  // Edit opens on the visit's own day; reschedule may open on a chosen day ("Move that one here").
+  const [dateKey, setDateKey] = useState(
+    (mode === "edit" && originalDateKey) || initialDate || originalDateKey || selectedDate,
   );
-  const [directStartTime, setDirectStartTime] = useState(
+  const [slotRefreshKey] = useState(0);
+  // Every create/edit/reschedule picks from live available times (same scheduling rules as booking).
+  const [bookingPath, setBookingPath] = useState<BookingPath>("availability");
+  const [directStartTime] = useState(
     timeInputFromIso(initialSlotIso ?? initialAppointment?.startsAtIso),
   );
   const [directDurationMinutes, setDirectDurationMinutes] = useState(
     initialAppointment?.durationMinutes ?? 60,
   );
-  const [priority, setPriority] = useState<Priority>(initialAppointment?.priority ?? "Normal");
+  // Time-based edit/reschedule (doc 62 §3): Start in minutes on the chosen date; End = Start + length.
+  const [changeStart, setChangeStart] = useState(() => {
+    const iso = initialSlotIso ?? initialAppointment?.startsAtIso;
+    return iso ? clinicMinutes(iso) : 9 * 60;
+  });
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  // Priority is no longer asked; edits keep the stored value and new bookings use the API default.
+  const priority = initialAppointment?.priority ?? "Normal";
   const [notes, setNotes] = useState(initialAppointment?.notes ?? "");
   const [rescheduleReason, setRescheduleReason] = useState("");
   const [selectedSlotIso, setSelectedSlotIso] = useState(
@@ -213,7 +236,7 @@ export function AppointmentBookingModal({
   const [slotError, setSlotError] = useState<string | null>(null);
   const [customerError, setCustomerError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const [isDirty, setIsDirty] = useState(false);
+  const [isDirty, setIsDirty] = useState(Boolean(initialSlotIso && initialAppointment && mode === "reschedule"));
   const [discardChangeOpen, setDiscardChangeOpen] = useState(false);
   const selectedSlotRef = useRef(selectedSlotIso);
 
@@ -408,8 +431,10 @@ export function AppointmentBookingModal({
     };
   }, [clientMode, matchCustomers, newCustomer.email, newCustomer.name, newCustomer.phone]);
 
+  const isChangeForm = Boolean(initialAppointment);
   useEffect(() => {
-    if (bookingPath !== "availability") {
+    // The edit/reschedule form uses Start/End and the live check instead of a free-time list.
+    if (isChangeForm || bookingPath !== "availability") {
       setSlotState((current) => ({ ...current, isLoading: false }));
       return;
     }
@@ -449,30 +474,30 @@ export function AppointmentBookingModal({
           const fallbackDuration = requestedDurationMinutes;
           const fallbackBuffer = selectedService?.bufferMinutes ?? 0;
 
+          // Edits and reschedules can't move into the past (past visits use "Log past booking").
+          const nowMs = Date.now();
+          const futureSlots = response.slots.filter((slot) => new Date(slot.startsAtIso).getTime() > nowMs);
           setSlotState({
             isLoading: false,
-            slots: response.slots,
+            slots: futureSlots,
             durationMinutes: response.durationMinutes ?? fallbackDuration,
             bufferMinutes: response.bufferMinutes ?? fallbackBuffer,
           });
 
           if (
-            mode !== "reschedule" &&
-            initialAppointment?.startsAtIso &&
-            response.slots.some((slot) => slot.startsAtIso === initialAppointment.startsAtIso)
+            initialSlotIso &&
+            (!selectedSlotRef.current || selectedSlotRef.current === initialSlotIso) &&
+            futureSlots.some((slot) => slot.startsAtIso === initialSlotIso)
           ) {
-            setSelectedSlotIso(initialAppointment.startsAtIso);
-            return;
-          }
-
-          if (initialSlotIso && response.slots.some((slot) => slot.startsAtIso === initialSlotIso)) {
             setSelectedSlotIso(initialSlotIso);
             return;
           }
 
           if (
             selectedSlotRef.current &&
-            !response.slots.some((slot) => slot.startsAtIso === selectedSlotRef.current)
+            // An edit keeps its current time unless it no longer fits (shown as amber, not an error).
+            selectedSlotRef.current !== initialAppointment?.startsAtIso &&
+            !futureSlots.some((slot) => slot.startsAtIso === selectedSlotRef.current)
           ) {
             setSelectedSlotIso("");
             setSlotError("This slot is no longer available. Please choose another slot.");
@@ -497,12 +522,12 @@ export function AppointmentBookingModal({
     };
   }, [
     bookingPath,
+    isChangeForm,
     dateKey,
     fetchProviderSlotsForBooking,
     initialAppointment?.id,
     initialAppointment?.startsAtIso,
     initialSlotIso,
-    mode,
     providerId,
     references.locationId,
     requestedDurationMinutes,
@@ -512,7 +537,143 @@ export function AppointmentBookingModal({
     isCustomProcedure,
     showSlotPicker,
     slotPrefilled,
+    slotRefreshKey,
   ]);
+
+  const changeEnd = Math.min(1440, changeStart + requestedDurationMinutes);
+  const changeStartIso = dateKey ? clinicIso(dateKey, changeStart) : "";
+  const changeEndIso = dateKey ? clinicIso(dateKey, changeEnd) : "";
+  const changeTimeMoved = Boolean(
+    initialAppointment &&
+      (new Date(changeStartIso).getTime() !== new Date(initialAppointment.startsAtIso).getTime() ||
+        requestedDurationMinutes !== initialAppointment.durationMinutes ||
+        providerId !== initialAppointment.providerId),
+  );
+  const changeStartIsPast = Boolean(initialAppointment && changeTimeMoved && changeStartIso && new Date(changeStartIso).getTime() < nowMs);
+  const changeCheck = useBookingCheck(
+    initialAppointment && references.locationId && providerId && changeStartIso && !changeStartIsPast
+      ? {
+          locationId: references.locationId,
+          providerId,
+          startsAtIso: changeStartIso,
+          endsAtIso: changeEndIso,
+          clientId: initialAppointment.customerId,
+          serviceId: isCustomProcedure ? undefined : serviceId || undefined,
+          customProcedureName: isCustomProcedure ? customProcedureName.trim() || undefined : undefined,
+          excludeAppointmentId: initialAppointment.id,
+        }
+      : null,
+  );
+
+  // Form 2: edit and reschedule. A notes/procedure change with the same length keeps the time.
+  async function handleChangeSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!initialAppointment) return;
+    setSubmitError(null);
+    const isReschedule = mode === "reschedule";
+    if (references.error) {
+      setSubmitError(references.error);
+      return;
+    }
+    if (!references.locationId) {
+      setSubmitError("Choose a clinic location first.");
+      return;
+    }
+    if (!providerId || !selectedProvider) {
+      setSubmitError("Pick a doctor.");
+      return;
+    }
+    if (!procedureValid) {
+      setSubmitError("Pick a procedure.");
+      return;
+    }
+    if (isReschedule && !changeTimeMoved) {
+      setSubmitError("Pick a new date or time.");
+      return;
+    }
+    if (changeStartIsPast) {
+      setSubmitError("This time has passed. Past visits are logged with Log past booking.");
+      return;
+    }
+    if (changeEnd <= changeStart) {
+      setSubmitError("End must be after Start.");
+      return;
+    }
+    if (isReschedule && !rescheduleReason.trim()) {
+      setSubmitError("Enter a reason for the change.");
+      return;
+    }
+
+    const draft: AppointmentDraft = {
+      locationId: references.locationId,
+      customerId: initialAppointment.customerId,
+      providerId,
+      serviceIds: isCustomProcedure ? [] : [serviceId],
+      customProcedureName: isCustomProcedure ? customProcedureName.trim() : undefined,
+      startsAtIso: changeStartIso,
+      endsAtIso: changeEndIso,
+      durationMinutes: requestedDurationMinutes,
+      bufferMinutes: slotState.bufferMinutes,
+      priority,
+      notes: notes || undefined,
+    };
+    // What staff saw; a new overlap in the saved check means someone booked meanwhile (doc 62 §4).
+    const seenCheck = changeCheck.current ? changeCheck.check : null;
+    const procedureChanged = isCustomProcedure
+      ? customProcedureName.trim() !== (initialAppointment.customProcedureName ?? "")
+      : Boolean(initialAppointment.customProcedureName) || serviceId !== (initialAppointment.serviceIds[0] ?? "");
+    const notesChanged = (notes || "") !== (initialAppointment.notes ?? "");
+
+    setIsSaving(true);
+    setSlotError(null);
+    let savedCheck: BookingCheck | undefined;
+    let savedId = initialAppointment.id;
+    try {
+      if (isReschedule || procedureChanged) {
+        // The API changes a visit's procedure only through the governed reschedule command
+        // (PATCH refuses it); the visit keeps its history as a successor.
+        const reason = isReschedule ? rescheduleReason.trim() : "Procedure changed";
+        const result = await rescheduleAppointment(initialAppointment.id, draft, reason);
+        savedCheck = result.check;
+        savedId = result.successorAppointmentId;
+      } else {
+        if (changeTimeMoved) {
+          const result = await adjustAppointmentTime(
+            initialAppointment.id,
+            { startsAtIso: changeStartIso, endsAtIso: changeEndIso, providerId: providerId !== initialAppointment.providerId ? providerId : undefined },
+            { quiet: notesChanged },
+          );
+          savedCheck = result.check;
+        }
+        if (notesChanged) await updateAppointment(initialAppointment.id, draft);
+      }
+    } catch (error) {
+      const reason = error instanceof ApiRequestError ? error.reason : undefined;
+      setSubmitError(
+        reason === "APPOINTMENT_CHANGED"
+          ? "This visit was changed by someone else. Close and open it again."
+          : reason === "PAST_TIME"
+            ? "This time has passed. Past visits are logged with Log past booking."
+            : error instanceof Error ? error.message : "Couldn't save the change. Try again.",
+      );
+      return;
+    } finally {
+      setIsSaving(false);
+    }
+    const fresh = seenCheck ? newOverlapsSince(seenCheck, savedCheck) : [];
+    if (fresh.length) {
+      const other = fresh[0];
+      showHeadsUp(`Heads-up: ${other.clientLabel || other.clientName || "another visit"} was booked at ${clinicTime(other.startsAtIso)} for ${selectedProvider?.name ?? "this doctor"} just now. Both are saved.`, { label: "Adjust", appointmentId: savedId });
+    }
+
+    setIsDirty(false);
+    onDirtyChange?.(false);
+    try {
+      onBooked?.();
+    } finally {
+      onClose();
+    }
+  }
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -666,6 +827,10 @@ export function AppointmentBookingModal({
       setIsSaving(false);
     }
 
+    if (!initialAppointment && clientMode === "existing") {
+      // R18: a confirmed booking closes the client's open follow-up (existing PATCH, retried once).
+      void closeOpenFollowup({ clientId: resolvedCustomerId, outcome: bookedOutcome(appointmentStartIso) });
+    }
     setIsDirty(false);
     onDirtyChange?.(false);
     try {
@@ -677,12 +842,17 @@ export function AppointmentBookingModal({
 
   if (initialAppointment) {
     const isReschedule = mode === "reschedule";
-    const originalServiceNames = initialAppointment.customProcedureName ?? initialAppointment.serviceSummaries
-      ?.map((service) => service.name)
-      .join(", ");
-    const selectedTimeIso = isReschedule
-      ? selectedSlotIso
-      : buildNepalIsoFromDateAndTime(dateKey, directStartTime);
+    const original = initialAppointment;
+    const originalDoctorName = original.providerSummary?.name ?? references.providers.find((provider) => provider.id === original.providerId)?.name;
+    const nowLabel = appointmentWhenLabel(original.startsAtIso, original.durationMinutes, originalDoctorName);
+    const originalProcedure = original.customProcedureName ?? original.serviceSummaries?.map((service) => service.name).join(", ");
+    const summary = changeTimeMoved
+      ? `${isReschedule ? "Move to" : "Changes to"} ${appointmentWhenLabel(changeStartIso, requestedDurationMinutes, selectedProvider?.name)}`
+      : isReschedule
+        ? "Pick a new date or time"
+        : `Stays at ${appointmentWhenLabel(original.startsAtIso, requestedDurationMinutes, selectedProvider?.name)}`;
+    const shownChangeCheck = changeStartIsPast ? null : changeCheck.check;
+    const saveLabel = bookButtonLabel(changeTimeMoved ? shownChangeCheck : null, isReschedule ? "Reschedule" : "Save change");
 
     const requestChangeClose = () => {
       if (isDirty) {
@@ -692,67 +862,166 @@ export function AppointmentBookingModal({
       onClose();
     };
     const canSubmitChange = Boolean(
-      providerId &&
+      isDirty &&
+        providerId &&
         procedureValid &&
-        dateKey &&
-        (isReschedule
-          ? !slotState.isLoading && selectedSlotIso &&
-            selectedSlotIso !== initialAppointment.startsAtIso &&
-            rescheduleReason.trim()
-          : directStartTime),
+        !changeStartIsPast &&
+        (!isReschedule || (changeTimeMoved && rescheduleReason.trim())),
     );
+    const clearPickedTime = () => {
+      setIsDirty(true);
+      setSlotError(null);
+    };
+    const applyChangeSuggestion = (suggestion: BookingCheckSuggestion) => {
+      setIsDirty(true);
+      if (suggestion.providerId) setProviderId(suggestion.providerId);
+      setDateKey(clinicDateKey(suggestion.startsAtIso));
+      setChangeStart(clinicMinutes(suggestion.startsAtIso));
+      setDirectDurationMinutes(Math.round((new Date(suggestion.endsAtIso).getTime() - new Date(suggestion.startsAtIso).getTime()) / 60_000));
+    };
+
+    const doctorField = (
+      <div>
+        <h3 className="mb-2 text-sm font-medium text-[var(--foreground)]">Doctor</h3>
+        <div aria-label="Doctor" className="flex flex-wrap gap-2" role="group">
+          {availableProviders.map((provider) => {
+            const selected = provider.id === providerId;
+            return (
+              <button
+                aria-pressed={selected}
+                className={`min-h-11 rounded-lg border px-3 text-sm font-medium transition ${
+                  selected
+                    ? "border-[var(--selected-border)] bg-[var(--accent-soft)] text-[var(--selected-text)] ring-1 ring-[var(--selected-border)]"
+                    : "border-[var(--border)] bg-white hover:border-[var(--accent)]"
+                }`}
+                disabled={Boolean(fixedProviderId) || isSaving}
+                key={provider.id}
+                onClick={() => {
+                  setProviderId(provider.id);
+                  clearPickedTime();
+                }}
+                type="button"
+              >
+                {provider.name}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+    const procedureField = (
+      <ProcedurePicker
+        customName={customProcedureName}
+        disabled={isSaving}
+        isCustom={isCustomProcedure}
+        onChooseCustom={() => {
+          setIsDirty(true);
+          setProcedureMode("custom");
+          setServiceId("");
+        }}
+        onChooseService={(service) => {
+          setIsDirty(true);
+          setProcedureMode("catalog");
+          setServiceId(service.id);
+          // Same as booking: the procedure fills the length. A new length re-checks the time.
+          const minutes = Math.max(5, Math.ceil(service.durationMinutes / 5) * 5);
+          if (minutes !== directDurationMinutes) setDirectDurationMinutes(minutes);
+        }}
+        onCustomName={(value) => {
+          setIsDirty(true);
+          setCustomProcedureName(value);
+        }}
+        selectedServiceId={serviceId}
+        services={availableServices}
+      />
+    );
+    const durationField = (
+      <TimeRangeFields
+        disabled={isSaving}
+        end={changeEnd}
+        onChange={(next) => {
+          clearPickedTime();
+          setChangeStart(next.start);
+          setDirectDurationMinutes(next.end - next.start);
+        }}
+        start={changeStart}
+      />
+    );
+    const dateField = (
+      <DualCalendarDatePicker
+        disabled={isSaving}
+        mode={calendarMode}
+        onChange={(nextDate) => {
+          setDateKey(nextDate);
+          clearPickedTime();
+        }}
+        onModeChange={setCalendarMode}
+        value={dateKey}
+      />
+    );
+    const timesField = (
+      <div className="space-y-3">
+        {providerId && !changeStartIsPast ? (
+          <DayStrip
+            check={shownChangeCheck}
+            disabled={isSaving}
+            end={changeEnd}
+            onPick={(minutes) => { clearPickedTime(); setChangeStart(minutes); }}
+            start={changeStart}
+          />
+        ) : null}
+        {changeStartIsPast ? (
+          <p className="rounded-lg border border-amber-300 bg-[#fff7e0] p-3 text-sm text-[#7a5200]" role="status">This time has passed. Edits can&apos;t move a visit into the past; use Log past booking instead.</p>
+        ) : changeTimeMoved || isReschedule ? (
+          <BookingCheckStatus
+            check={shownChangeCheck}
+            error={changeCheck.error}
+            loading={changeCheck.loading}
+            onApply={applyChangeSuggestion}
+            providerName={(id) => references.providers.find((provider) => provider.id === id)?.name}
+          />
+        ) : null}
+        {slotError ? <p className="rounded-lg bg-rose-50 p-3 text-sm text-[var(--danger)]" role="alert">{slotError}</p> : null}
+      </div>
+    );
+    const notesField = (
+      <Field label="Notes">
+        <textarea className={textareaClassName} disabled={isSaving} onChange={(event) => setNotes(event.target.value)} placeholder="Optional" value={notes} />
+      </Field>
+    );
+    const reasonField = isReschedule ? (
+      <Field label="Reason for the change">
+        <textarea className={textareaClassName} disabled={isSaving} onChange={(event) => setRescheduleReason(event.target.value)} placeholder="Required" required value={rescheduleReason} />
+      </Field>
+    ) : null;
 
     return (
       <>
       <Drawer
         closeDisabled={isSaving}
-        context={
-          isReschedule
-            ? "Choose a new Provider time. The original appointment remains in governed history."
-            : "Update the visit details without changing the Client record."
-        }
+        context={isReschedule ? "Pick a new date and time. The old time stays in history." : "Change the visit. A time change keeps the same visit."}
         onClose={requestChangeClose}
-        stepLabel={isReschedule ? "Schedule change" : "Appointment update"}
+        stepLabel={isReschedule ? "Reschedule" : "Edit"}
         title={isReschedule ? "Reschedule appointment" : "Edit appointment"}
-        width="wide"
       >
         <form
           className="space-y-5"
           onChange={() => setIsDirty(true)}
-          onSubmit={handleSubmit}
+          onSubmit={handleChangeSubmit}
         >
-          <section className="rounded-xl border border-[var(--border)] bg-[var(--surface-muted)] p-4">
+          <section aria-label="Client" className="rounded-xl border border-[var(--border)] bg-[var(--surface-muted)] p-4">
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <p className="truncate text-base font-semibold text-[var(--foreground)]">
-                  {initialAppointment.clientSummary?.name ?? selectedCustomer?.name ?? "Unknown Client"}
+                  {original.clientSummary?.name ?? selectedCustomer?.name ?? "Client"}
                 </p>
-                <p className="mt-1 text-sm text-[var(--text-muted)]">
-                  {originalServiceNames || selectedService?.name || "Service not specified"}
-                </p>
+                <p className="mt-1 text-sm text-[var(--foreground)]">Now: {nowLabel}</p>
+                {originalProcedure ? <p className="mt-0.5 text-sm text-[var(--text-muted)]">{originalProcedure}</p> : null}
               </div>
               <span className="rounded-full border border-[var(--border)] bg-white px-2.5 py-1 text-xs font-medium text-[var(--text-muted)]">
-                {initialAppointment.status}
+                {appointmentStatusLabel(original.status)}
               </span>
             </div>
-            <dl className="mt-4 grid gap-3 text-sm sm:grid-cols-2">
-              <div>
-                <dt className="text-xs font-medium text-[var(--text-muted)]">Current appointment</dt>
-                <dd className="mt-1 font-medium text-[var(--foreground)]">
-                  {new Date(initialAppointment.startsAtIso).toLocaleString("en-NP", {
-                    dateStyle: "medium",
-                    timeStyle: "short",
-                    timeZone: "Asia/Kathmandu",
-                  })}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-xs font-medium text-[var(--text-muted)]">Current Provider</dt>
-                <dd className="mt-1 font-medium text-[var(--foreground)]">
-                  {initialAppointment.providerSummary?.name ?? selectedProvider?.name ?? "Unassigned"}
-                </dd>
-              </div>
-            </dl>
           </section>
 
           {references.error ? (
@@ -761,211 +1030,47 @@ export function AppointmentBookingModal({
             </div>
           ) : null}
 
-          <ChangeSection
-            description="Provider availability and required service buffers are checked when saving."
-            title={isReschedule ? "1. Choose the new appointment" : "Appointment details"}
-          >
-            <div>
-              <h3 className="mb-2 text-sm font-semibold text-[var(--foreground)]">Provider</h3>
-              <div className="grid gap-2 sm:grid-cols-2">
-                {availableProviders.map((provider) => {
-                  const selected = provider.id === providerId;
-                  return (
-                    <button
-                      aria-pressed={selected}
-                      className={`min-h-14 rounded-xl border px-3 py-3 text-left transition ${
-                        selected
-                          ? "border-[var(--accent)] bg-[var(--accent-soft)] ring-1 ring-[var(--accent)]"
-                          : "border-[var(--border)] bg-white hover:border-[var(--accent)]"
-                      }`}
-                      disabled={Boolean(fixedProviderId) || isSaving}
-                      key={provider.id}
-                      onClick={() => {
-                        setIsDirty(true);
-                        setProviderId(provider.id);
-                        setSelectedSlotIso("");
-                        setSlotError(null);
-                      }}
-                      type="button"
-                    >
-                      <span className="block text-sm font-semibold text-[var(--foreground)]">{provider.name}</span>
-                      <span className="mt-1 block text-xs text-[var(--text-muted)]">{provider.specialty || provider.roleLabel}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <Field label="Procedure type">
-              <select className={inputClassName} value={procedureMode} disabled={isSaving} onChange={(event) => { setIsDirty(true); setProcedureMode(event.target.value as "catalog" | "custom"); setServiceId(""); setSelectedSlotIso(""); }}>
-                <option value="catalog">Catalog procedure</option><option value="custom">Custom procedure</option>
-              </select>
-            </Field>
-            {isCustomProcedure ? <Field label="Custom procedure"><input className={inputClassName} required maxLength={120} disabled={isSaving} value={customProcedureName} onChange={(event) => { setIsDirty(true); setCustomProcedureName(event.target.value); }} /></Field> : <Field label="Service">
-              <select
-                className={inputClassName}
-                disabled={isSaving}
-                onChange={(event) => {
-                  const nextServiceId = event.target.value;
-                  setServiceId(nextServiceId);
-                  setSelectedSlotIso("");
-                  if (!isReschedule) {
-                    const nextService = effectiveBookingService(
-                      references,
-                      providerId,
-                      nextServiceId,
-                    );
-                    if (nextService) {
-                      setDirectDurationMinutes(Math.ceil(nextService.durationMinutes / 15) * 15);
-                    }
-                  }
-                }}
-                required
-                value={serviceId}
-              >
-                <option value="">Choose a service</option>
-                {availableServices.map((service) => (
-                  <option key={service.id} value={service.id}>{service.name} · {service.durationMinutes} min</option>
-                ))}
-              </select>
-            </Field>}
-
-            <DualCalendarDatePicker
-              disabled={isSaving}
-              mode={calendarMode}
-              onChange={(nextDate) => {
-                setIsDirty(true);
-                setDateKey(nextDate);
-                setSelectedSlotIso("");
-                setSlotError(null);
-              }}
-              onModeChange={setCalendarMode}
-              value={dateKey}
-            />
-
-            {isReschedule ? (
-              <Field label="Duration (minutes)">
-                <select className={inputClassName} disabled={isSaving} required value={directDurationMinutes || ""}
-                  onChange={(event) => { setIsDirty(true); setDirectDurationMinutes(Number(event.target.value)); setSelectedSlotIso(""); }}>
-                  <option value="" disabled>Choose duration</option>
-                  {Array.from({ length: 96 }, (_, index) => (index + 1) * 15).map((minutes) => <option key={minutes} value={minutes}>{minutes} minutes</option>)}
-                </select>
-                <p className="mt-1 text-xs text-[var(--text-muted)]">Keeps the original appointment period unless you change it.</p>
-              </Field>
-            ) : null}
-
-            {isReschedule ? (
-              <Field label="Available time">
-                <div className="rounded-xl border border-[var(--border)] bg-white p-3">
-                  {!providerId || !procedureValid ? (
-                    <p className="py-4 text-sm text-[var(--text-muted)]">Choose a Provider and service to see live times.</p>
-                  ) : slotState.isLoading ? (
-                    <div className="flex justify-center py-5"><KoiInlineLoader label="Loading available times" /></div>
-                  ) : slotState.slots.length ? (
-                    <div className="grid max-h-72 grid-cols-2 gap-2 overflow-y-auto sm:grid-cols-3">
-                      {slotState.slots.map((slot) => {
-                        const selected = slot.startsAtIso === selectedSlotIso;
-                        const original = slot.startsAtIso === initialAppointment.startsAtIso;
-                        return (
-                          <button
-                            aria-pressed={selected}
-                            className={`min-h-14 rounded-lg border px-3 py-2 text-center transition ${
-                              selected
-                                ? "border-[var(--accent)] bg-[var(--accent-soft)] ring-1 ring-[var(--accent)]"
-                                : "border-[var(--border)] bg-white hover:border-[var(--accent)]"
-                            }`}
-                            disabled={isSaving || original}
-                            key={slot.startsAtIso}
-                            onClick={() => { setIsDirty(true); setSelectedSlotIso(slot.startsAtIso); setSlotError(null); }}
-                            type="button"
-                          >
-                            <span className="block text-sm font-semibold tabular-nums text-[var(--foreground)]">{slot.timeLabel}</span>
-                            <span className="mt-1 block text-[11px] text-[var(--text-muted)]">{original ? "Current time" : "Available"}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <p className="py-4 text-sm text-amber-800">No times fit this service on the selected date. Choose another date or Provider.</p>
-                  )}
-                  {slotError ? <p className="mt-3 rounded-lg bg-rose-50 p-3 text-sm text-[var(--danger)]" role="alert">{slotError}</p> : null}
-                </div>
-              </Field>
-            ) : (
-              <div className="grid grid-cols-2 gap-3">
-                <Field label="Start time">
-                  <div className="relative">
-                    <CalendarClock aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" size={16} />
-                    <input className={`${inputClassName} pl-9`} disabled={isSaving} onChange={(event) => setDirectStartTime(event.target.value)} required type="time" value={directStartTime} />
-                  </div>
-                </Field>
-                <Field label="Duration">
-                  <input
-                    aria-describedby="appointment-duration-help"
-                    className={inputClassName}
-                    disabled
-                    value={`${directDurationMinutes} minutes`}
-                  />
-                  <p id="appointment-duration-help" className="mt-1 text-xs text-[var(--text-muted)]">
-                    Duration follows the selected service.
-                  </p>
-                </Field>
-              </div>
-            )}
-          </ChangeSection>
-
           {isReschedule ? (
-            <ChangeSection
-              description="This is stored with the original and successor appointment for audit history."
-              title="2. Explain the change"
-            >
-              <Field label="Reschedule reason">
-                <textarea className={textareaClassName} disabled={isSaving} onChange={(event) => setRescheduleReason(event.target.value)} placeholder="Required reason" required value={rescheduleReason} />
-              </Field>
-            </ChangeSection>
-          ) : null}
-
-          <ChangeSection title={isReschedule ? "3. Review and confirm" : "Priority and notes"}>
-            <div>
-              <h3 className="mb-2 text-sm font-semibold text-[var(--foreground)]">Priority</h3>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                {priorityOptions.map((option) => (
-                  <button
-                    aria-pressed={priority === option}
-                    className={`min-h-11 rounded-lg border px-3 text-sm font-medium ${priority === option ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-strong)]" : "border-[var(--border)] bg-white text-[var(--text-muted)]"}`}
-                    disabled={isSaving}
-                    key={option}
-                    onClick={() => { setIsDirty(true); setPriority(option); }}
-                    type="button"
-                  >
-                    {option}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <details className="rounded-xl border border-[var(--border)] bg-white p-3" open={!isReschedule}>
-              <summary className="cursor-pointer text-sm font-semibold text-[var(--foreground)]">Notes and location</summary>
-              <div className="mt-4 space-y-4">
-                <p className="text-sm text-[var(--text-muted)]">Location: {references.locationName}</p>
-                <Field label="Notes">
-                  <textarea className={textareaClassName} disabled={isSaving} onChange={(event) => setNotes(event.target.value)} placeholder="Operational or clinical handoff notes" value={notes} />
-                </Field>
-              </div>
-            </details>
-            {isReschedule && selectedSlotIso ? (
-              <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">
-                New appointment: {selectedProvider?.name ?? "Provider"} · {selectedService?.name ?? "Service"} · {new Date(selectedTimeIso).toLocaleString("en-NP", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kathmandu" })}
-              </div>
-            ) : null}
-          </ChangeSection>
+            <>
+              {dateField}
+              {durationField}
+              {timesField}
+              <details className="rounded-xl border border-[var(--border)] bg-white p-3">
+                <summary className="cursor-pointer text-sm font-medium text-[var(--foreground)]">
+                  Doctor and procedure
+                  <span className="ml-2 font-normal text-[var(--text-muted)]">
+                    {[selectedProvider?.name, isCustomProcedure ? customProcedureName : selectedService?.name].filter(Boolean).join(" · ")}
+                  </span>
+                </summary>
+                <div className="mt-4 space-y-4">
+                  {doctorField}
+                  {procedureField}
+                </div>
+              </details>
+              {reasonField}
+              {notesField}
+            </>
+          ) : (
+            <>
+              {doctorField}
+              {procedureField}
+              {dateField}
+              {durationField}
+              {timesField}
+              {notesField}
+            </>
+          )}
 
           {submitError ? <div aria-live="assertive" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-[var(--danger)]" role="alert">{submitError}</div> : null}
 
-          <div className="sticky -bottom-5 -mx-5 flex justify-end gap-2 border-t border-[var(--border)] bg-white px-5 py-4">
-            <Button disabled={isSaving} onClick={requestChangeClose} variant="ghost">Cancel</Button>
-            <Button disabled={!canSubmitChange || isSaving} loading={isSaving} loadingLabel={isReschedule ? "Rescheduling appointment" : "Saving appointment"} type="submit">
-              {isReschedule ? "Confirm reschedule" : "Save changes"}
-            </Button>
+          <div className="sticky -bottom-5 -mx-5 border-t border-[var(--border)] bg-white px-5 py-4">
+            <p aria-live="polite" className="mb-3 text-sm font-medium text-[var(--foreground)]">{summary}</p>
+            <div className="flex justify-end gap-2">
+              <Button disabled={isSaving} onClick={requestChangeClose} variant="ghost">Cancel</Button>
+              <Button disabled={!canSubmitChange || isSaving} loading={isSaving} loadingLabel="Saving change" type="submit">
+                {saveLabel}
+              </Button>
+            </div>
           </div>
         </form>
       </Drawer>
@@ -987,11 +1092,8 @@ export function AppointmentBookingModal({
   return (
     <Drawer
       onClose={onClose}
-      context="Enter a known time immediately, or search availability only when the caller needs options."
-      stepLabel={
-        stepLabel ??
-        (bookingPath === "direct" ? "Direct time" : "Find available time")
-      }
+      context="Choose a free time for the doctor."
+      stepLabel={stepLabel}
       title={mode === "reschedule" ? "Reschedule appointment" : initialAppointment ? "Edit appointment" : "Book appointment"}
     >
       <form
@@ -1008,48 +1110,6 @@ export function AppointmentBookingModal({
             {references.error}
           </div>
         ) : null}
-
-        <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Booking method">
-          <button
-            aria-checked={bookingPath === "direct"}
-            className={`rounded-lg border px-3 py-3 text-left transition ${
-              bookingPath === "direct"
-                ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-strong)]"
-                : "border-[var(--border)] bg-white text-[var(--foreground)] hover:border-[var(--accent)]"
-            }`}
-            onClick={() => {
-              setIsDirty(true);
-              setBookingPath("direct");
-              setSlotError(null);
-            }}
-            role="radio"
-            type="button"
-          >
-            <span className="block text-sm font-semibold">Enter a specific time</span>
-            <span className="mt-1 block text-xs font-normal text-[var(--text-muted)]">
-              Fast default
-            </span>
-          </button>
-          <button
-            aria-checked={bookingPath === "availability"}
-            className={`rounded-lg border px-3 py-3 text-left transition ${
-              bookingPath === "availability"
-                ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-strong)]"
-                : "border-[var(--border)] bg-white text-[var(--foreground)] hover:border-[var(--accent)]"
-            }`}
-            onClick={() => {
-              setIsDirty(true);
-              setBookingPath("availability");
-            }}
-            role="radio"
-            type="button"
-          >
-            <span className="block text-sm font-semibold">Find available time</span>
-            <span className="mt-1 block text-xs font-normal text-[var(--text-muted)]">
-              Show live options
-            </span>
-          </button>
-        </div>
 
         <BookingSection
           description="Choose an existing client or capture only the minimum details needed for this visit."
@@ -1148,7 +1208,7 @@ export function AppointmentBookingModal({
                               </div>
                             </div>
                             {active ? (
-                              <span className="rounded-full bg-[var(--accent-soft)] px-2 py-1 text-[10px] font-semibold text-[var(--brand-strong)]">
+                              <span className="rounded-full bg-[var(--accent-soft)] px-2 py-1 text-xs font-semibold text-[var(--brand-strong)]">
                                 Selected
                               </span>
                             ) : null}
@@ -1210,7 +1270,7 @@ export function AppointmentBookingModal({
                     value={newCustomer.email}
                   />
                   <div className="rounded-md border border-[var(--border)] bg-white">
-                    <div className="border-b border-[var(--border)] px-3 py-2 text-xs font-medium uppercase tracking-[0.08em] text-[var(--text-muted)]">
+                    <div className="border-b border-[var(--border)] px-3 py-2 text-xs font-medium text-[var(--text-muted)]">
                       Suggested matches
                     </div>
                     {matchesLoading ? (
@@ -1247,7 +1307,7 @@ export function AppointmentBookingModal({
                                       .join(" · ")}
                                   </div>
                                 </div>
-                                <span className="rounded-full bg-white/80 px-2 py-1 text-[10px] font-semibold text-[var(--foreground)]">
+                                <span className="rounded-full bg-white/80 px-2 py-1 text-xs font-semibold text-[var(--foreground)]">
                                   {label}
                                 </span>
                               </div>
@@ -1386,83 +1446,8 @@ export function AppointmentBookingModal({
               ? "Enter the requested time immediately. The server performs the authoritative conflict check when you book."
               : "Load a small set of live options only when the caller needs help choosing a time."
           }
-          title={bookingPath === "direct" ? "Provider, date, and time" : "Available times"}
+          title="Available times"
         >
-          {bookingPath === "direct" ? (
-            <div className="space-y-4">
-              <Field label="Provider">
-                <select
-                  className={inputClassName}
-                  disabled={Boolean(fixedProviderId)}
-                  onChange={(event) => setProviderId(event.target.value)}
-                  required
-                  value={providerId}
-                >
-                  <option value="">Select provider</option>
-                  {availableProviders.map((provider) => (
-                    <option key={provider.id} value={provider.id}>
-                      {provider.name}
-                    </option>
-                  ))}
-                </select>
-                {!references.error && availableProviders.length === 0 ? (
-                  <div
-                    aria-live="polite"
-                    className="mt-2 text-sm text-[var(--danger)]"
-                    role="status"
-                  >
-                    No available provider can be selected for this appointment.
-                  </div>
-                ) : null}
-              </Field>
-
-              <DualCalendarDatePicker
-                min={dateKeyInTimeZone(NEPAL_TIME_ZONE)}
-                mode={calendarMode}
-                onChange={setDateKey}
-                onModeChange={setCalendarMode}
-                value={dateKey}
-              />
-
-              <div className="grid grid-cols-2 gap-3">
-                <Field label="Start time">
-                  <div className="relative">
-                    <CalendarClock
-                      aria-hidden="true"
-                      className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]"
-                      size={16}
-                    />
-                    <input
-                      className={`${inputClassName} pl-9`}
-                      onChange={(event) => setDirectStartTime(event.target.value)}
-                      required
-                      type="time"
-                      value={directStartTime}
-                    />
-                  </div>
-                </Field>
-                <Field label="Duration">
-                  <select
-                    className={inputClassName}
-                    onChange={(event) => setDirectDurationMinutes(Number(event.target.value))}
-                    value={directDurationMinutes}
-                  >
-                    {[...new Set([15, 30, 45, 60, 75, 90, 120, directDurationMinutes])]
-                      .sort((left, right) => left - right)
-                      .map((minutes) => (
-                      <option key={minutes} value={minutes}>
-                        {minutes} minutes
-                      </option>
-                    ))}
-                  </select>
-                </Field>
-              </div>
-
-              <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-3 text-xs leading-5 text-emerald-800">
-                You can book without waiting for a slot grid. If the time conflicts, your entered values stay here and nearby options will load.
-              </div>
-            </div>
-          ) : (
           <div className="grid gap-4">
             <div className="space-y-4">
               <Field label="Doctor">
@@ -1506,7 +1491,7 @@ export function AppointmentBookingModal({
               <div className="rounded-lg border border-[var(--border)] bg-white p-3">
                 {slotPrefilled && !showSlotPicker && selectedSlotIso ? (
                   <div className="space-y-3">
-                    <div className="rounded-md border border-[var(--accent)] bg-[var(--accent-soft)] px-3 py-3">
+                    <div className="rounded-md border border-[var(--selected-border)] bg-[var(--accent-soft)] px-3 py-3">
                       <div className="font-medium text-[var(--foreground)]">
                         {new Date(selectedSlotIso).toLocaleTimeString("en-US", {
                           hour: "2-digit",
@@ -1548,7 +1533,7 @@ export function AppointmentBookingModal({
                           aria-pressed={active}
                           className={`rounded-md border px-3 py-3 text-left text-sm transition ${
                             active
-                              ? "border-[var(--accent)] bg-[var(--accent-soft)]"
+                              ? "border-[var(--selected-border)] bg-[var(--accent-soft)]"
                               : "border-[var(--border)] bg-white hover:border-[var(--accent)]"
                           }`}
                           key={slot.startsAtIso}
@@ -1584,7 +1569,6 @@ export function AppointmentBookingModal({
               </div>
             </Field>
           </div>
-          )}
         </BookingSection>
 
         <BookingSection
@@ -1592,19 +1576,6 @@ export function AppointmentBookingModal({
           title="Additional details"
         >
           <div className="grid grid-cols-2 gap-4">
-            <Field label="Priority">
-              <select
-                className={inputClassName}
-                onChange={(event) => setPriority(event.target.value as Priority)}
-                value={priority}
-              >
-                {priorityOptions.map((option) => (
-                  <option key={option} value={option}>
-                    {option}
-                  </option>
-                ))}
-              </select>
-            </Field>
             <Field label="Location">
               <input
                 className={inputClassName}
@@ -1672,26 +1643,6 @@ function BookingSection({
       <div className="mb-4">
         <div className="font-medium text-[var(--foreground)]">{title}</div>
         {description ? <div className="mt-1 text-sm text-[var(--text-muted)]">{description}</div> : null}
-      </div>
-      <div className="space-y-4">{children}</div>
-    </section>
-  );
-}
-
-function ChangeSection({
-  children,
-  description,
-  title,
-}: {
-  children: ReactNode;
-  description?: string;
-  title: string;
-}) {
-  return (
-    <section className="rounded-xl border border-[var(--border)] bg-[var(--surface-muted)] p-4">
-      <div className="mb-4">
-        <h2 className="text-sm font-semibold text-[var(--foreground)]">{title}</h2>
-        {description ? <p className="mt-1 text-xs leading-5 text-[var(--text-muted)]">{description}</p> : null}
       </div>
       <div className="space-y-4">{children}</div>
     </section>

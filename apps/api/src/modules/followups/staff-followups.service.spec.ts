@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from "@nestjs/common";
-import { StaffFollowupsService } from "./staff-followups.service";
+import { StaffFollowupsService, followupSummary } from "./staff-followups.service";
 import { type StaffFollowupDto } from "./staff-followup.dto";
 
 const actor = { id: "staff", organizationId: "clinic", role: "Receptionist", effectiveRoles: ["Receptionist"] };
@@ -84,26 +84,43 @@ test("contact method, client response and actual time persist separately from re
 test("response and method validation rejects contradictory contact records without writes", async () => {
   for (const changes of [{ channel: "unsupported" }, { occurredAtIso: "2099-01-01T00:00:00Z" }, { occurredAtIso: "invalid" },
     { occurredAtIso: "2026-01-01" }, { occurredAtIso: "2026-01-01T12:00:00" },
-    { result: "no_answer", responseText: "A client response" }, { responseText: "x".repeat(2001) }, { direction: "invalid" }, { dateOnly: false },
+    { responseText: "x".repeat(2001) }, { direction: "invalid" }, { dateOnly: false },
     { action: "schedule", result: undefined, dueAtIso: "2099-01-01T00:00:00+05:45", responseText: "Not a contact" } ] as Array<Partial<StaffFollowupDto>>) {
     const f = fixture(); await assert.rejects(f.service.save("client", { ...f.dto, ...changes }), BadRequestException);
     assert.equal(f.contacts.length, 0); assert.equal(f.creates.length, 0);
   }
 });
 
-test("past dates, missing results, implied next contact and invalid date-only times are rejected", async () => {
+test("past dates, missing results, log reasons and invalid date-only times are rejected", async () => {
   const f = fixture();
-  for (const changes of [{ result: undefined }, { dueAtIso: "2099-01-01T00:00:00Z" }, { action: "schedule", result: undefined, dueAtIso: "2020-01-01T00:00:00+05:45", dateOnly: true }, { action: "schedule", result: undefined, dueAtIso: "2099-01-01T12:00:00+05:45", dateOnly: true }] as Array<Partial<StaffFollowupDto>>) {
+  for (const changes of [{ result: undefined }, { reason: "Use the note" }, { dueAtIso: "2020-01-01T00:00:00+05:45", dateOnly: true }, { dueAtIso: "invalid" }, { action: "schedule", result: undefined, dueAtIso: "2020-01-01T00:00:00+05:45", dateOnly: true }, { action: "schedule", result: undefined, dueAtIso: "2099-01-01T12:00:00+05:45", dateOnly: true }] as Array<Partial<StaffFollowupDto>>) {
     await assert.rejects(f.service.save("client", { ...f.dto, ...changes }), BadRequestException);
   }
   assert.equal(f.creates.length, 0); assert.equal(f.audits.length, 0);
+});
+
+test("a logged contact can carry a note and the next date in one save, for either outcome", async () => {
+  for (const result of ["no_answer", "reached"] as const) {
+    const f = fixture(); const dto: StaffFollowupDto = { ...f.dto, result, responseText: "Phone switched off", dueAtIso: "2099-01-08T00:00:00+05:45", dateOnly: true, taskId: f.task.id, expectedUpdatedAtIso: f.task.updatedAt.toISOString() };
+    await f.service.save("client", dto); await f.service.save("client", dto);
+    assert.equal(f.updates.length, 1); assert.equal(f.updates[0].status, "Open");
+    assert.equal((f.updates[0].dueAt as Date).toISOString(), new Date(dto.dueAtIso!).toISOString()); assert.equal(f.updates[0].dateOnly, true);
+    assert.equal(f.updates[0].nextAction, f.task.nextAction); assert.equal(f.creates.length, 0);
+    assert.equal(f.contacts.length, 1); assert.equal(f.contacts[0].result, result);
+    if (result === "no_answer") { assert.equal(f.contacts[0].responseText, null); assert.deepEqual(f.contacts[0].metadata, { staffNote: "Phone switched off" }); }
+    else { assert.equal(f.contacts[0].responseText, "Phone switched off"); assert.equal(f.contacts[0].metadata, undefined); }
+    const followAudit = f.audits.find(row => row.entityType === "follow_up"); assert.equal(followAudit?.newValue.nextContactAtIso, new Date(dto.dueAtIso!).toISOString());
+  }
+  const fresh = fixture(); await fresh.service.save("client", { ...fresh.dto, result: "reached", dueAtIso: "2099-01-08T00:00:00+05:45", dateOnly: true });
+  assert.equal(fresh.creates.length, 1); assert.equal(fresh.contacts[0].followUpTaskId, "created");
 });
 
 test("client suggestions are bounded, active, tenant/location scoped reads and exclude future visit dates", async () => {
   const queries: Array<Record<string, unknown>> = [];
   const session = { ...actor, effectiveRoleScopes: [{ role: "Receptionist", locationId: "location" }] };
   const service = new StaffFollowupsService({
-    customer: { findMany: async (args: Record<string, unknown>) => { queries.push(args); return [{ id: "client", fullName: "Client", phone: "9800000000", patientCode: "CL-1", appointments: [visit], followUpTasks: [] }]; } },
+    customer: { findMany: async (args: Record<string, unknown>) => { queries.push(args); return [{ id: "client", fullName: "Client", phone: "9800000000", patientCode: "CL-1", phones: [], appointments: [visit], followUpTasks: [] }]; } },
+    organization: { findUnique: async ({ where }: { where: { id: string } }) => { assert.equal(where.id, "clinic"); return { name: "Koi Clinic", phone: "01-4412345" }; } },
     appointment: { findMany: async () => [] },
     followUpTask: { findMany: async () => [] },
     $queryRaw: async (sql: { strings: string[]; values: unknown[] }) => {
@@ -112,10 +129,17 @@ test("client suggestions are bounded, active, tenant/location scoped reads and e
     },
   } as never, { requireSession: async () => session } as never);
   const result = await service.clients({ view: "recent", query: "Client" });
-  assert.equal(result.items.length, 1); assert.equal(result.items[0].lastAttemptAtIso, null); assert.equal(result.items[0].nextContactAtIso, null);
+  assert.equal(result.items.length, 1); assert.equal(result.items[0].lastAttemptAtIso, null);
+  assert.equal(result.items[0].whatsappNumber, "+9779800000000"); assert.deepEqual(result.clinic, { name: "Koi Clinic", phone: "01-4412345" }); assert.equal(result.items[0].nextContactAtIso, null);
   const args = queries[0] as { take: number; where: { organizationId: string; archivedAt: null; mergedIntoCustomerId: null; appointments: { some: { locationId: unknown; startsAt: { lte: Date } } } };
     select: { appointments: { where: { startsAt: { lte: Date } } } } };
   assert.equal(args.take, 26); assert.equal(args.where.organizationId, "clinic"); assert.equal(args.where.archivedAt, null); assert.equal(args.where.mergedIntoCustomerId, null);
   assert.deepEqual(args.where.appointments.some.locationId, { in: ["location"] }); assert.ok(args.where.appointments.some.startsAt.lte);
   assert.ok(args.select.appointments.where.startsAt.lte);
+});
+
+test("a new follow-up is titled by the staff reason and the visit procedure, never Check-in", () => {
+  assert.equal(followupSummary("Call to rebook", "Check-up"), "Call to rebook · Check-up");
+  assert.equal(followupSummary(null, "Check-up"), "Follow-up · Check-up");
+  assert.equal(followupSummary(null, null), "Follow-up");
 });

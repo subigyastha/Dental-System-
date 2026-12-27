@@ -489,3 +489,19 @@ test("off-grid terminal records never add available start candidates", async () 
   assert.ok(grid.providers[0].slots.every(slot => slot.state !== "BOOKED"));
   assert.equal(grid.providers[0].slots.length,40,"history does not add an extra 09:07 row");
 });
+
+test("day grid shows every overlapping visit with Overlap ids; old CheckedIn reads Confirmed", async () => {
+  const service = createSchedulingService(15, () => undefined, db => {
+    db.appointment = { findMany: async () => [
+      { id: "long", providerId: "provider-a", locationId: null, startsAt: new Date("2030-01-01T09:00:00+05:45"), endsAt: new Date("2030-01-01T10:00:00+05:45"), durationMinutes: 60, bufferMinutes: 0, status: "CheckedIn", customer: { fullName: "Long Visit" }, services: [] },
+      { id: "quick", providerId: "provider-a", locationId: null, startsAt: new Date("2030-01-01T09:15:00+05:45"), endsAt: new Date("2030-01-01T09:25:00+05:45"), durationMinutes: 10, bufferMinutes: 0, status: "Scheduled", customer: { fullName: "Quick Check" }, services: [] },
+    ] };
+  });
+  const grid = await service.listScheduleGridForDay({ organizationId: "clinic-a", providerIds: ["provider-a"], dateKey: "2030-01-01" });
+  const cell = grid.providers[0].slots.find((slot) => new Date(slot.startTime).getTime() === new Date("2030-01-01T09:15:00+05:45").getTime())!;
+  assert.equal(cell.state, "BOOKED");
+  assert.deepEqual(cell.appointments?.map((item) => item.appointmentId), ["long", "quick"]);
+  assert.deepEqual(cell.appointments?.map((item) => item.overlapsWith), [["quick"], ["long"]]);
+  assert.equal(cell.appointments?.[0].status, "Confirmed");
+  assert.equal(cell.appointmentSummary?.status, "Confirmed");
+});

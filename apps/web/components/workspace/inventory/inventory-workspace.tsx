@@ -295,7 +295,7 @@ function StockList({
     <Panel>
       <div className="hidden overflow-x-auto lg:block">
         <table className="w-full min-w-[960px] text-left text-sm">
-          <thead className="bg-[var(--surface-muted)] text-xs uppercase tracking-wide text-[var(--text-muted)]">
+          <thead className="bg-[var(--surface-muted)] text-xs text-[var(--text-muted)]">
             <tr><th className="px-4 py-3">Item</th><th className="px-4 py-3">Balance</th><th className="px-4 py-3">Reorder</th><th className="px-4 py-3">Supplier / lots</th><th className="px-4 py-3">Actions</th></tr>
           </thead>
           <tbody className="divide-y divide-[var(--border)]">
@@ -501,7 +501,7 @@ function LifecycleDrawer({ action, item, onClose, onCompleted }: { action: "arch
 }
 
 function TabButton({ active, icon: Icon, label, onClick }: { active: boolean; icon: typeof Boxes; label: string; onClick: () => void }) {
-  return <button aria-selected={active} className={`flex min-h-10 shrink-0 items-center gap-2 rounded-md px-3 text-sm font-medium ${active ? "bg-[var(--color-selected)] text-[var(--color-primary-hover)]" : "text-[var(--text-muted)] hover:bg-[var(--color-hover)]"}`} onClick={onClick} role="tab" type="button"><Icon aria-hidden="true" size={16} />{label}</button>;
+  return <button aria-selected={active} className={`flex min-h-10 shrink-0 items-center gap-2 rounded-md px-3 text-sm font-medium ${active ? "bg-[var(--color-selected)] font-semibold text-[var(--selected-text)]" : "text-[var(--text-muted)] hover:bg-[var(--color-hover)]"}`} onClick={onClick} role="tab" type="button"><Icon aria-hidden="true" size={16} />{label}</button>;
 }
 
 function InventorySkeleton() {

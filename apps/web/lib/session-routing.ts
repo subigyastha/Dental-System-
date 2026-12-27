@@ -1,8 +1,9 @@
 import type { SessionUser } from "@/lib/domain";
+import { WORKSPACE_HOME_ROUTE } from "@/lib/module-switches";
 
 export function signedInRoute(user: SessionUser) {
   if (user.role === "SuperAdmin") return "/platform";
-  return user.providerId && ["Provider", "Assistant"].includes(user.role) ? "/my-schedule" : "/dashboard";
+  return WORKSPACE_HOME_ROUTE;
 }
 
 export function isPlatformOnlyUser(user: Pick<SessionUser, "role">) {

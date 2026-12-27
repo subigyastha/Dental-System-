@@ -18,7 +18,7 @@ export function PageHeader({
   return (
     <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
       <div>
-        <h1 className="text-2xl font-semibold text-[var(--foreground)]">{title}</h1>
+        <h1 className="text-[26px] leading-8 font-semibold text-[var(--foreground)]">{title}</h1>
         {subtitle ? <p className="mt-1 text-sm text-[var(--text-muted)]">{subtitle}</p> : null}
       </div>
       {action}
@@ -213,7 +213,7 @@ export function Drawer({
         aria-labelledby={titleId}
         aria-modal="true"
         className={`absolute inset-x-0 bottom-0 flex max-h-[min(92dvh,900px)] w-full flex-col rounded-t-2xl bg-[var(--surface)] shadow-[0_-16px_40px_rgba(15,23,42,0.2)] sm:inset-y-0 sm:left-auto sm:right-0 sm:max-h-none sm:rounded-none sm:shadow-[-16px_0_40px_rgba(15,23,42,0.2)] ${
-          width === "wide" ? "sm:w-[min(720px,100vw)]" : "sm:w-[480px]"
+          width === "wide" ? "sm:w-[min(720px,100vw)]" : "sm:w-[min(520px,100vw)]"
         }`}
         data-testid="workspace-drawer"
         onKeyDown={handleKeyDown}
@@ -242,7 +242,7 @@ export function Drawer({
             </p>
           ) : null}
           {stepLabel ? (
-            <p className="mt-2 text-[11px] font-semibold uppercase tracking-[0.02em] text-[var(--accent)]">
+            <p className="mt-2 text-xs font-medium text-[var(--text-muted)]">
               {stepLabel}
             </p>
           ) : null}
@@ -274,7 +274,7 @@ export function Field({
 }
 
 export const inputClassName =
-  "h-10 w-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-3 text-sm text-[var(--foreground)] outline-none";
+  "h-11 w-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-3 text-sm text-[var(--foreground)] outline-none";
 
 export const textareaClassName =
   "min-h-24 w-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--foreground)] outline-none";

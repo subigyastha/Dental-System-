@@ -19,13 +19,20 @@ import {
   type AuthSession,
   type AuthSessionReference,
 } from "../auth/auth.service";
-import { assertBookingActor } from "../auth/authz";
+import { assertBookingActor, canSeeLocationDetails } from "../auth/authz";
+import { normalizeStaffBookingTime } from "../scheduling/booking-time";
+import type { BookingCheckDto } from "./dto/booking-check.dto";
 import { PrismaService } from "../prisma/prisma.service";
 import { SchedulingService } from "../scheduling/scheduling.service";
 import {
   type CreateBookingSlotHoldDto,
   type RankedAvailabilityQueryDto,
 } from "./dto/booking-availability.dto";
+import {
+  NON_OCCUPYING_STATUSES,
+  overlaps,
+  pastBookingEarliestStart,
+} from "./past-booking";
 
 const DEFAULT_HOLD_MINUTES = 3;
 const MAX_RECOMMENDED_SLOTS = 5;
@@ -86,14 +93,12 @@ export class BookingAvailabilityService {
 
     const bookingHorizon = new Date(now);
     bookingHorizon.setUTCFullYear(bookingHorizon.getUTCFullYear() + 1);
-    const available = result.slots.filter((slot) => {
-      const startsAt = new Date(slot.startsAtIso);
-      if (startsAt <= now || startsAt > bookingHorizon) return false;
+    const isHeld = (startsAt: Date) => {
       const endsAt = new Date(
         startsAt.getTime() +
           (result.durationMinutes + result.bufferMinutes) * 60_000,
       );
-      return !holds.some((hold) =>
+      return holds.some((hold) =>
         overlaps(
           startsAt,
           endsAt,
@@ -103,7 +108,20 @@ export class BookingAvailabilityService {
           ),
         ),
       );
+    };
+    const available = result.slots.filter((slot) => {
+      const startsAt = new Date(slot.startsAtIso);
+      if (startsAt <= now || startsAt > bookingHorizon) return false;
+      return !isHeld(startsAt);
     });
+    const pastAvailable = await this.pastFreeSlots(
+      actor.organizationId,
+      query.providerId,
+      result,
+      now,
+      dayRange,
+      isHeld,
+    );
     const availabilityVersion = this.availabilityVersion({
       ...query,
       timezone: location.timezone,
@@ -135,7 +153,73 @@ export class BookingAvailabilityService {
           false,
         ),
       ),
+      // Times that already passed (back to PAST_BOOKING_LIMIT_DAYS). They are
+      // not holdable; staff log them through POST /v1/booking/past-appointments.
+      pastSlots: pastAvailable.map((slot, index) => ({
+        slotId: this.slotId(availabilityVersion, slot.startsAtIso),
+        ...slot,
+        startsAtIso: new Date(slot.startsAtIso).toISOString(),
+        rank: index + 1,
+        rankReason: "past" as const,
+        recommended: false,
+        past: true as const,
+      })),
     };
+  }
+
+  private async pastFreeSlots(
+    organizationId: string,
+    providerId: string,
+    result: {
+      durationMinutes: number;
+      slots: Array<{
+        startsAtIso: string;
+        time: string;
+        timeLabel: string;
+        dateKey: string;
+      }>;
+    },
+    now: Date,
+    dayRange: { startsAt: Date; endsAt: Date },
+    isHeld: (startsAt: Date) => boolean,
+  ) {
+    const earliest = pastBookingEarliestStart(now);
+    const candidates = result.slots.filter((slot) => {
+      const startsAt = new Date(slot.startsAtIso);
+      return startsAt <= now && startsAt >= earliest && !isHeld(startsAt);
+    });
+    if (!candidates.length) return [];
+    // Generated slots only exclude active statuses; a passed time is also
+    // taken by a Completed or NoShow visit.
+    const occupied = await this.prisma.appointment.findMany({
+      where: {
+        organizationId,
+        providerId,
+        status: { notIn: NON_OCCUPYING_STATUSES },
+        startsAt: {
+          gte: new Date(dayRange.startsAt.getTime() - 24 * 60 * 60_000),
+          lte: dayRange.endsAt,
+        },
+      },
+      select: { startsAt: true, endsAt: true, bufferMinutes: true },
+    });
+    return candidates.filter((slot) => {
+      const startsAt = new Date(slot.startsAtIso);
+      const endsAt = new Date(
+        startsAt.getTime() + result.durationMinutes * 60_000,
+      );
+      return !occupied.some((appointment) =>
+        overlaps(
+          startsAt,
+          endsAt,
+          appointment.startsAt,
+          new Date(
+            appointment.endsAt.getTime() +
+              appointment.bufferMinutes * 60_000,
+          ),
+        ),
+      );
+    });
   }
 
   async createHold(
@@ -546,6 +630,7 @@ export class BookingAvailabilityService {
             ? ("next_available" as const)
             : ("later" as const),
       recommended,
+      past: false as const,
     };
   }
 
@@ -587,6 +672,55 @@ export class BookingAvailabilityService {
       bufferMinutes: hold.bufferMinutes,
       expiresAtIso: hold.expiresAt.toISOString(),
     };
+  }
+
+  /**
+   * POST /v1/booking/check: what is already booked, warnings and one-tap
+   * fixes for a staff booking. Read-only and never cached (doc 64 §6.1).
+   */
+  async check(dto: BookingCheckDto, authorization?: AuthSessionReference) {
+    const actor = await this.auth.requireSession(authorization);
+    assertBookingActor(actor, dto.locationId, dto.providerId);
+    const time = normalizeStaffBookingTime(dto);
+    const location = await this.prisma.location.findFirst({
+      where: { id: dto.locationId, organizationId: actor.organizationId },
+      select: { id: true },
+    });
+    if (!location) {
+      throw new NotFoundException({ code: "NOT_FOUND", message: "Clinic location not found." });
+    }
+    if (dto.clientId) {
+      const client = await this.prisma.customer.findFirst({
+        where: { id: dto.clientId, organizationId: actor.organizationId },
+        select: { id: true },
+      });
+      if (!client) throw new NotFoundException({ code: "NOT_FOUND", message: "Client not found." });
+    }
+    if (dto.excludeAppointmentId) {
+      const appointment = await this.prisma.appointment.findFirst({
+        where: { id: dto.excludeAppointmentId, organizationId: actor.organizationId },
+        select: { id: true },
+      });
+      if (!appointment) throw new NotFoundException({ code: "NOT_FOUND", message: "Appointment not found." });
+    }
+    return this.scheduling.checkStaffBooking({
+      organizationId: actor.organizationId,
+      locationId: dto.locationId,
+      providerId: dto.providerId,
+      startsAt: time.startsAt,
+      endsAt: time.endsAt,
+      dateKey: time.dateKey,
+      clientId: dto.clientId,
+      serviceId: dto.serviceId,
+      excludeAppointmentIds: dto.excludeAppointmentId ? [dto.excludeAppointmentId] : undefined,
+      countCompleted: dto.mode === "past",
+      excludeHoldsOfUserId: actor.id,
+      include: {
+        dayBlocks: dto.include?.includes("dayBlocks"),
+        suggestions: dto.include?.includes("suggestions"),
+      },
+      canSeeLocation: (locationId) => canSeeLocationDetails(actor, locationId),
+    });
   }
 
   private async assertLocation(
@@ -726,13 +860,4 @@ export class BookingAvailabilityService {
     );
     return rows[0]?.now ?? new Date();
   }
-}
-
-function overlaps(
-  leftStart: Date,
-  leftEnd: Date,
-  rightStart: Date,
-  rightEnd: Date,
-) {
-  return leftStart < rightEnd && rightStart < leftEnd;
 }

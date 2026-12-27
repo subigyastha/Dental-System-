@@ -5,8 +5,10 @@ import type { AuthSessionReference } from "./auth.service";
 import { AssignRoleDto } from "./dto/assign-role.dto";
 import { RevokeGovernanceDto } from "./dto/revoke-governance.dto";
 import { RoleGovernanceService } from "./role-governance.service";
+import { RequireModule } from "../module-switches/require-module";
 
 @Controller("auth/role-governance")
+@RequireModule("access_matrix")
 export class RoleGovernanceController {
   constructor(@Inject(RoleGovernanceService) private readonly governance: RoleGovernanceService) {}
 

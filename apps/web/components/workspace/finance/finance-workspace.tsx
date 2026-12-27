@@ -378,7 +378,7 @@ function ViewButton({
       aria-current={active ? "page" : undefined}
       className={`flex min-h-11 shrink-0 items-center gap-2 rounded-md px-3 text-sm font-semibold transition ${
         active
-          ? "bg-[var(--accent-soft)] text-[var(--accent-strong)]"
+          ? "bg-[var(--accent-soft)] text-[var(--ink)]"
           : "text-[var(--text-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--foreground)]"
       }`}
       onClick={onClick}
@@ -387,7 +387,7 @@ function ViewButton({
       {icon}
       {label}
       {badge ? (
-        <span className="rounded-full bg-[var(--danger)] px-1.5 py-0.5 text-[10px] leading-none text-white">
+        <span className="rounded-full bg-[var(--danger)] px-1.5 py-0.5 text-xs leading-none text-white">
           {badge}
         </span>
       ) : null}

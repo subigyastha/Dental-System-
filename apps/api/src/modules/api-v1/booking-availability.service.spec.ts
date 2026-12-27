@@ -479,13 +479,77 @@ test("a custom procedure hold replays its original name and rejects changed proc
 
 test("booking duration DTOs reject fractional and out-of-range values", () => {
   for (const Dto of [RankedAvailabilityQueryDto, CreateBookingSlotHoldDto, ConfirmBookingDto]) {
-    for (const durationMinutes of [0, -1, 1, 20, 1.5, 1441, "bad"]) {
+    // Lengths are 5-1440 minutes in 5-minute steps (doc 64 §1).
+    for (const durationMinutes of [0, -1, 1, 22, 1.5, 1441, "bad"]) {
       const errors = validateSync(plainToInstance(Dto as new () => { durationMinutes?: number }, { durationMinutes }));
       assert.ok(errors.some(error => error.property === "durationMinutes"), `${Dto.name}: ${durationMinutes}`);
     }
-    for (const durationMinutes of [undefined, 15, 1440, "30"]) {
+    for (const durationMinutes of [undefined, 5, 20, 1440, "30"]) {
       const errors = validateSync(plainToInstance(Dto as new () => { durationMinutes?: number }, { durationMinutes }));
       assert.ok(!errors.some(error => error.property === "durationMinutes"), `${Dto.name}: ${durationMinutes}`);
     }
   }
+});
+
+test("passed free times come back flagged past within the limit; future slots and the hold version are unchanged", async () => {
+  const now = new Date();
+  const at = (minutesFromNow: number) =>
+    new Date(Math.floor((now.getTime() + minutesFromNow * 60_000) / 900_000) * 900_000);
+  const pastFree = at(-180);
+  const pastTaken = at(-120);
+  const tooOld = new Date(now.getTime() - 31 * 24 * 60 * 60_000);
+  const future = at(180);
+  const toSlot = (date: Date) => ({
+    startsAtIso: date.toISOString(),
+    time: "10:00",
+    timeLabel: "10:00",
+    dateKey: date.toISOString().slice(0, 10),
+  });
+  let appointmentWhere: { status?: { notIn: string[] } } | undefined;
+  const makeService = (slots: Date[]) =>
+    new BookingAvailabilityService(
+      {
+        location: { findFirst: async () => ({ id: "location-a", timezone: "Asia/Kathmandu" }) },
+        bookingSlotHold: { findMany: async () => [] },
+        appointment: {
+          findMany: async ({ where }: { where: typeof appointmentWhere }) => {
+            appointmentWhere = where;
+            // A completed visit still occupies a passed time.
+            return [{ startsAt: pastTaken, endsAt: new Date(pastTaken.getTime() + 30 * 60_000), bufferMinutes: 0 }];
+          },
+        },
+        $queryRaw: async () => [{ now }],
+      } as never,
+      { requireSession: async () => actor } as never,
+      {
+        listProviderSlots: async () => ({
+          providerId: "provider-a",
+          dateKey: futureDateKey,
+          durationMinutes: 30,
+          bufferMinutes: 0,
+          slots: slots.map(toSlot),
+        }),
+      } as never,
+    );
+  const query = {
+    locationId: "location-a",
+    providerId: "provider-a",
+    serviceId: "service-a",
+    date: futureDateKey,
+  };
+
+  const withPast = await makeService([tooOld, pastFree, pastTaken, future]).rankedAvailability(query, actor);
+  assert.deepEqual(withPast.pastSlots.map((slot) => slot.startsAtIso), [pastFree.toISOString()]);
+  assert.equal(withPast.pastSlots[0]?.past, true);
+  assert.equal(withPast.pastSlots[0]?.recommended, false);
+  assert.deepEqual(
+    [...withPast.recommended, ...withPast.later].map((slot) => [slot.startsAtIso, slot.past]),
+    [[future.toISOString(), false]],
+  );
+  assert.deepEqual(appointmentWhere?.status?.notIn, ["Cancelled", "Rescheduled"]);
+
+  // Past times never change the version a hold must match.
+  const futureOnly = await makeService([future]).rankedAvailability(query, actor);
+  assert.equal(withPast.availabilityVersion, futureOnly.availabilityVersion);
+  assert.deepEqual(futureOnly.pastSlots, []);
 });

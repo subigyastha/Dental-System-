@@ -16,7 +16,7 @@ import { toDateKey } from "@/lib/calendar/conversion";
 import { buildFollowupUpdate } from "@/lib/followup-update";
 import { FollowupClientSuggestions } from "./followup-client-suggestions";
 import { ClientPaymentHistory } from "./finance/visit-payment";
-import { DataTable, DataTableControls, type TableColumn, type TableSort } from "./data-table";
+import { DataTable, DataTableControls, SegmentedControl, StatusChip, ToolbarSelect, type TableColumn, type TableSort } from "./data-table";
 
 type Client = {
   id: string;
@@ -133,12 +133,12 @@ export function ClientDirectoryPage() {
       <DataTableControls search={query} onSearch={setQuery} searchLabel="Search clients" placeholder="Name, phone, email or code" sort={sort} sortOptions={[
         { value: "name", label: "Client" }, { value: "code", label: "Client code" }, { value: "phone", label: "Phone" }, { value: "visit", label: "Last visit" }, { value: "risk", label: "Risk" },
       ]} onSort={setSort} onReset={resetFilters}>
-        <Field label="Follow-ups"><select className={inputClassName} value={dueOnly ? "due" : "all"} onChange={event => changeDueFilter(event.target.value === "due")}><option value="all">All clients</option><option value="due">Due follow-ups</option></select></Field>
-        <Field label="Risk"><select className={inputClassName} value={risk} onChange={event => setRisk(event.target.value)}><option value="">All risks</option><option>Routine</option><option>Needs attention</option><option>High priority</option></select></Field>
+        <SegmentedControl label="Follow-ups" value={dueOnly ? "due" : ""} onChange={value => changeDueFilter(value === "due")} options={[["", "All clients"], ["due", "Due follow-ups"]]} />
+        <ToolbarSelect label="Risk" allLabel="All risks" value={risk} onChange={setRisk} options={[["Routine", "Routine"], ["Needs attention", "Needs attention"], ["High priority", "High priority"]]} />
       </DataTableControls>
       {dueOnly ? <p className="text-sm text-[var(--text-muted)]">Clients with scheduled follow-ups that are due or overdue. Open a client to log contact or change the date.</p> : null}
       {!loading && !error && total !== null ? <p role="status" className="text-sm text-[var(--text-muted)]">Showing {items.length} of {total} matching clients</p> : null}
-      <Panel>
+      <div className="space-y-3">
         {loading ? <KoiSectionLoader label="Loading Clients" /> : null}
         {!loading && error ? <div className="p-4"><EmptyState actionLabel="Retry" body={error} onAction={() => setLoadRevision((current) => current + 1)} title="Client directory unavailable" /></div> : null}
         {!loading && !error ? <ClientDirectoryTable items={items} dueOnly={dueOnly} sort={sort} onSort={setSort} /> : null}
@@ -164,7 +164,7 @@ export function ClientDirectoryPage() {
             .catch((cause: unknown) => { if (!isAbortedRequest(cause)) setError(requestErrorMessage(cause, "Unable to load more Clients.")); })
             .finally(() => { if (!controller.signal.aborted) setLoadingMore(false); });
         }} variant="secondary">Load more Clients</Button></div> : null}
-      </Panel>
+      </div>
       {creating ? (
         <NewClientDrawer
           onClose={() => setCreating(false)}
@@ -176,7 +176,7 @@ export function ClientDirectoryPage() {
 }
 
 export function ClientDirectoryTable({ items, dueOnly, sort, onSort }: { items: Client[]; dueOnly: boolean; sort?: TableSort; onSort?: (value: TableSort) => void }) {
-  const cell = "px-3 py-4 align-top break-words sm:px-4";
+  const cell = "px-3 py-3 break-words sm:px-4";
   const visitDate = (client: Client) => client.lastRecordedVisitIso === undefined ? date(client.lastVisitIso) : client.lastRecordedVisitIso ? date(client.lastRecordedVisitIso) : "Not recorded";
   const columns: TableColumn[] = [
     { key: "name", label: "Client", sortable: true }, { key: "phone", label: "Contact", sortable: true, className: "hidden sm:table-cell" },
@@ -189,16 +189,16 @@ export function ClientDirectoryTable({ items, dueOnly, sort, onSort }: { items: 
           const tasks = dueOnly && client.dueFollowUps?.length ? client.dueFollowUps : [null];
           const remaining = (client.dueFollowUpCount ?? 0) - (client.dueFollowUps?.length ?? 0);
           const href = "/clients/" + encodeURIComponent(client.id);
-          return tasks.map((task, index) => <tr className="hover:bg-[var(--surface-muted)]" key={client.id + ":" + (task?.id ?? "client")}>
+          return tasks.map((task, index) => <tr key={client.id + ":" + (task?.id ?? "client")}>
             {index === 0 ? <>
-              <td className={cell} rowSpan={tasks.length}><Link className="font-medium text-[var(--accent)] hover:underline" href={href}>{client.name}</Link><div className="mt-1 text-xs text-[var(--text-muted)]">{client.clientCode ?? "Code pending"}</div><div className="mt-3 space-y-2 text-xs sm:hidden"><p>{client.phone || "No phone recorded"}</p>{client.email ? <p>{client.email}</p> : null}{dueOnly ? tasks.map(item => item ? <div key={item.id} className="space-y-1"><p>{item.summary}</p><p>Due: {date(item.dueAtIso)}</p><p>{item.nextAction}</p></div> : <p key="review">Historical recall review · Not scheduled</p>) : <><p>Last visit: {visitDate(client)}</p><p>Risk: {client.risk}</p></>}</div></td>
+              <td className={cell} rowSpan={tasks.length}><Link className="font-semibold text-[var(--foreground)] hover:underline" href={href}>{client.name}</Link><div className="text-sm text-[var(--text-muted)]">{client.clientCode ?? "Code pending"}</div><div className="mt-3 space-y-2 text-xs sm:hidden"><p>{client.phone || "No phone recorded"}</p>{client.email ? <p>{client.email}</p> : null}{dueOnly ? tasks.map(item => item ? <div key={item.id} className="space-y-1"><p>{item.summary}</p><p>Due: {date(item.dueAtIso)}</p><p>{item.nextAction}</p></div> : <p key="review">Historical recall review · Not scheduled</p>) : <><p>Last visit: {visitDate(client)}</p><p>Risk: {client.risk}</p></>}</div></td>
               <td className={cell + " hidden sm:table-cell"} rowSpan={tasks.length}><div>{client.phone || "Not recorded"}</div>{client.email ? <div className="mt-1 text-xs text-[var(--text-muted)]">{client.email}</div> : null}</td>
             </> : null}
             {dueOnly ? <>
               <td className={cell + " hidden sm:table-cell"}><div className="font-medium">{task ? task.type === "TreatmentContinuation" ? "Procedure follow-up" : task.type === "Recall" ? "Routine recall" : "Follow-up" : "Historical recall review"}</div><div className="mt-1 text-[var(--text-muted)]">{task?.summary ?? "Review the last completed visit"}</div></td>
               <td className={cell + " hidden sm:table-cell"}>{task ? date(task.dueAtIso) : "Not scheduled"}</td>
               <td className={cell + " hidden sm:table-cell"}>{task?.nextAction ?? "Open the profile to review and schedule the recall"}</td>
-            </> : <><td className={cell + " hidden sm:table-cell"}>{visitDate(client)}</td><td className={cell + " hidden sm:table-cell"}>{client.risk}</td></>}
+            </> : <><td className={cell + " hidden sm:table-cell"}>{visitDate(client)}</td><td className={cell + " hidden sm:table-cell"}><StatusChip tone={client.risk === "High priority" ? "critical" : client.risk === "Needs attention" ? "warning" : "plain"}>{client.risk}</StatusChip></td></>}
             {index === 0 ? <td className={cell} rowSpan={tasks.length}><Link className="font-medium text-[var(--accent)] hover:underline" href={href}>{dueOnly ? "Review follow-ups" : "Open profile"}</Link>{remaining > 0 ? <div className="mt-2 text-xs text-[var(--text-muted)]">+{remaining} more due tasks</div> : null}</td> : null}
           </tr>);
         })}
@@ -410,7 +410,7 @@ function MergeClientModal({ onClose, onMerged, primary }: { onClose: () => void;
   return <Modal onClose={onClose} subtitle="The secondary Client is archived and linked; its operational history is retained." title="Merge duplicate Client">
     <div className="space-y-4">
       <Field label="Search secondary Client"><input className={inputClassName} onChange={(event) => setQuery(event.target.value)} placeholder="Name, contact, or Client code" value={query} /></Field>
-      {candidates.map((candidate) => <button className={"w-full rounded-md border p-3 text-left text-sm " + (secondary?.id === candidate.id ? "border-[var(--accent)] bg-[var(--accent-soft)]" : "border-[var(--border)]")} key={candidate.id} onClick={() => setSecondary(candidate)} type="button"><b>{candidate.name}</b><div className="mt-1 text-[var(--text-muted)]">{candidate.clientCode} · {candidate.phone}</div></button>)}
+      {candidates.map((candidate) => <button className={"w-full rounded-md border p-3 text-left text-sm " + (secondary?.id === candidate.id ? "border-[var(--selected-border)] bg-[var(--accent-soft)]" : "border-[var(--border)]")} key={candidate.id} onClick={() => setSecondary(candidate)} type="button"><b>{candidate.name}</b><div className="mt-1 text-[var(--text-muted)]">{candidate.clientCode} · {candidate.phone}</div></button>)}
       <Field label="Required merge reason"><textarea className={textareaClassName} onChange={(event) => setReason(event.target.value)} value={reason} /></Field>
       {error ? <p className="text-sm text-[var(--danger)]">{error}</p> : null}
       <div className="flex justify-end gap-2"><Button onClick={onClose} variant="ghost">Cancel</Button><Button disabled={!secondary || !reason.trim()} loading={saving} loadingLabel="Merging" onClick={() => {
@@ -423,5 +423,5 @@ function MergeClientModal({ onClose, onMerged, primary }: { onClose: () => void;
 }
 
 function Detail({ label, value }: { label: string; value: string }) {
-  return <div><div className="text-xs font-medium uppercase tracking-wide text-[var(--text-muted)]">{label}</div><div className="mt-1 text-sm text-[var(--foreground)]">{value}</div></div>;
+  return <div><div className="text-xs font-medium text-[var(--text-muted)]">{label}</div><div className="mt-1 text-sm text-[var(--foreground)]">{value}</div></div>;
 }

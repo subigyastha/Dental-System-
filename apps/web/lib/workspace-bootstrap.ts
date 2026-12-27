@@ -1,5 +1,6 @@
 import type { OperationalData } from "@/lib/database-data";
 import type { SessionUser } from "@/lib/domain";
+import type { ModuleKey } from "@/lib/module-switches";
 
 export type WorkspaceBootstrap = {
   /** The guard-authenticated user is returned with the shell read model so
@@ -13,6 +14,8 @@ export type WorkspaceBootstrap = {
       canAccessStaff: boolean;
       canAccessSettings: boolean;
     };
+    /** Per-clinic module switches. Missing keys (older API) count as on. */
+    modules?: Partial<Record<ModuleKey, boolean>>;
     organization: {
       id: string;
       name: string;

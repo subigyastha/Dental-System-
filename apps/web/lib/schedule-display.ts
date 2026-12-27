@@ -1,5 +1,6 @@
 import type { Appointment, ProviderDayScheduleGrid } from "./domain";
 import { toDateKey } from "./calendar";
+import { scheduleOverlapMarks } from "./booking-check";
 
 export type ScheduleSlot =
   ProviderDayScheduleGrid["providers"][number]["slots"][number];
@@ -18,7 +19,25 @@ export type ScheduleDisplayGroup = Omit<ScheduleSlotGroup, "slot"> & {
   };
 };
 
-/** Historical records are a display layer; the original capacity slots never change. */
+export type DayTimelineRecord = {
+  group: ScheduleDisplayGroup;
+  lane: number;
+  /** Exact-minute placement inside the spanned rows, in row heights (doc 62 §4). */
+  top: number;
+  height: number;
+  /** Same-doctor overlap with another active visit; "cleanup" when only cleanup time overlaps. */
+  overlap?: "overlap" | "cleanup";
+};
+
+const activeStatuses = new Set(["Scheduled", "Confirmed", "CheckedIn", "InProgress"]);
+const historyStatuses = new Set(["Completed", "NoShow", "Cancelled"]);
+
+/**
+ * One card per visit at its exact minutes (doc 62 §4). Active visits come from the loaded
+ * appointments, so visits that overlap each get a card, side by side in their own lanes, with an
+ * Overlap mark. Grid cells whose visit is not loaded (hidden by a location filter) still show as
+ * occupied. History records are a display layer; the original capacity slots never change.
+ */
 export function buildDayTimeline(
   slots: readonly ScheduleSlot[],
   appointments: Iterable<Appointment>,
@@ -26,63 +45,93 @@ export function buildDayTimeline(
   dateKey: string,
   slotStarts = slots.map((slot) => slot.startTime).sort(),
 ) {
-  const groups: ScheduleDisplayGroup[] = groupScheduleSlots(
-    slots,
-    slotStarts,
-  ).filter((group) => group.slot.state === "BOOKED");
-  // A conservative occupied grid may arrive before its updated lifecycle record.
-  const historyIds = new Set(
-    groups
-      .map((group) => group.slot.appointmentId)
-      .filter((id): id is string => !!id),
-  );
+  const starts = slotStarts.map((time) => Date.parse(time));
+  const rowEnd = (row: number) => starts[row + 1] ?? starts[row] + Math.max(5, (starts[row] - (starts[row - 1] ?? starts[row] - 15 * 60_000)) / 60_000) * 60_000;
+  /** Row index plus the fraction of that row, for any time. */
+  const position = (time: number) => {
+    if (!starts.length || time <= starts[0]) return 0;
+    let row = 0;
+    while (row + 1 < starts.length && starts[row + 1] <= time) row += 1;
+    const end = rowEnd(row);
+    if (time >= end) return row + 1;
+    return row + (time - starts[row]) / (end - starts[row]);
+  };
+  const gridEnd = starts.length ? rowEnd(starts.length - 1) : 0;
+
+  const visits = new Map<string, Appointment>();
   for (const appointment of appointments) {
+    const start = Date.parse(appointment.startsAtIso);
     if (
       appointment.providerId !== providerId ||
-      !["Completed", "NoShow", "Cancelled"].includes(appointment.status) ||
-      !Number.isFinite(Date.parse(appointment.startsAtIso)) ||
+      !(activeStatuses.has(appointment.status) || historyStatuses.has(appointment.status)) ||
+      !Number.isFinite(start) ||
       !Number.isFinite(appointment.durationMinutes) ||
       appointment.durationMinutes <= 0 ||
       toDateKey(appointment.startsAtIso) !== dateKey ||
-      historyIds.has(appointment.id)
+      visits.has(appointment.id)
     )
       continue;
+    visits.set(appointment.id, appointment);
+  }
+
+  type Item = { slot: ScheduleDisplayGroup["slot"]; start: number; end: number; history: boolean };
+  const items: Item[] = [];
+  const gridSlotById = new Map<string, ScheduleSlot>();
+  for (const group of groupScheduleSlots(slots, slotStarts)) {
+    if (group.slot.state !== "BOOKED") continue;
+    const id = group.slot.appointmentId;
+    if (id && visits.has(id)) {
+      if (!gridSlotById.has(id)) gridSlotById.set(id, group.slot);
+      continue;
+    }
+    // Occupied without a loaded visit: keep the grid's own block.
+    items.push({ slot: group.slot, start: Date.parse(group.slot.startTime), end: starts[group.startRow + group.rowSpan] ?? Date.parse(group.slot.endTime), history: false });
+  }
+  for (const appointment of visits.values()) {
     const start = Date.parse(appointment.startsAtIso);
     const end = start + appointment.durationMinutes * 60_000;
-    const rows = slotStarts
-      .map((time, row) => ({ time: Date.parse(time), row }))
-      .filter(
-        ({ time }, index, all) =>
-          time < end && (all[index + 1]?.time ?? time + 15 * 60_000) > start,
-      );
-    if (!rows.length) continue;
-    historyIds.add(appointment.id);
-    groups.push({
-      startRow: rows[0].row,
-      rowSpan: rows.length,
+    if (!starts.length || end <= starts[0] || start >= gridEnd) continue;
+    const history = !activeStatuses.has(appointment.status);
+    const base = gridSlotById.get(appointment.id);
+    items.push({
+      start,
+      end,
+      history,
       slot: {
-        startTime: appointment.startsAtIso,
+        ...(base ?? {}),
+        startTime: new Date(start).toISOString(),
         endTime: new Date(end).toISOString(),
-        state: "HISTORY",
+        state: history ? "HISTORY" : "BOOKED",
         appointmentId: appointment.id,
       },
     });
   }
-  // Overlapping records use separate lanes, so a replacement cannot cover history.
+
+  const marks = scheduleOverlapMarks(
+    [...visits.values()].map((item) => ({
+      id: item.id,
+      providerId: item.providerId,
+      startsAtIso: item.startsAtIso,
+      endsAtIso: new Date(Date.parse(item.startsAtIso) + item.durationMinutes * 60_000).toISOString(),
+      bufferMinutes: item.bufferMinutes,
+      status: item.status,
+    })),
+  );
+
+  // Visits that overlap in time use separate lanes, so nothing covers another card.
   const laneEnds: number[] = [];
-  const records = groups
-    .sort(
-      (a, b) =>
-        a.startRow - b.startRow ||
-        Number(a.slot.state === "HISTORY") -
-          Number(b.slot.state === "HISTORY") ||
-        (a.slot.appointmentId ?? "").localeCompare(b.slot.appointmentId ?? ""),
-    )
-    .map((group) => {
-      let lane = laneEnds.findIndex((end) => end <= group.startRow);
+  const records: DayTimelineRecord[] = items
+    .sort((a, b) => a.start - b.start || Number(a.history) - Number(b.history) || (a.slot.appointmentId ?? "").localeCompare(b.slot.appointmentId ?? ""))
+    .map((item) => {
+      let lane = laneEnds.findIndex((end) => end <= item.start);
       if (lane < 0) lane = laneEnds.length;
-      laneEnds[lane] = group.startRow + group.rowSpan;
-      return { group, lane };
+      laneEnds[lane] = item.end;
+      const from = position(item.start);
+      const to = Math.max(from + 0.01, position(item.end));
+      const startRow = Math.min(Math.max(0, starts.length - 1), Math.floor(from));
+      const rowSpan = Math.max(1, Math.ceil(to - 1e-9) - startRow);
+      const mark = item.slot.appointmentId ? marks.get(item.slot.appointmentId) : undefined;
+      return { group: { slot: item.slot, startRow, rowSpan }, lane, top: from - startRow, height: to - from, overlap: item.history ? undefined : mark?.kind };
     });
   return { records, laneCount: Math.max(1, laneEnds.length) };
 }
@@ -118,7 +167,12 @@ export function replacementCancellationNote(
     : undefined;
 }
 
-/** Call separately for each provider. Only consecutive booked cells can merge. */
+/**
+ * Call separately for each provider. Consecutive booked cells of one visit merge into one block,
+ * even when the shared grid has extra rows from another provider's off-grid start, or the clinic
+ * grid steps by more than 15 minutes. Cells without an ID (details hidden by a location filter)
+ * merge only when they share the same occupied end, which separates back-to-back visits.
+ */
 export function groupScheduleSlots(
   slots: readonly ScheduleSlot[],
   slotStarts?: readonly string[],
@@ -145,17 +199,11 @@ export function groupScheduleSlots(
     const canMerge =
       group &&
       previous &&
-      slot.state === "BOOKED" &&
-      previous.state === "BOOKED" &&
-      Boolean(slot.appointmentId?.trim()) &&
-      slot.appointmentId === previous.appointmentId &&
-      startRow === group.startRow + group.rowSpan &&
-      Date.parse(slot.startTime) - Date.parse(previous.startTime) > 0 &&
-      Date.parse(slot.startTime) - Date.parse(previous.startTime) <=
-        intervalMinutes * 60_000;
+      startRow > group.startRow + group.rowSpan - 1 &&
+      isSameBookedVisit(previous, slot, intervalMinutes);
 
     if (canMerge) {
-      group.rowSpan += 1;
+      group.rowSpan = startRow - group.startRow + 1;
     } else {
       groups.push({ slot, startRow, rowSpan: 1 });
     }
@@ -163,4 +211,28 @@ export function groupScheduleSlots(
   }
 
   return groups;
+}
+
+function isSameBookedVisit(
+  previous: ScheduleSlot,
+  slot: ScheduleSlot,
+  intervalMinutes: number,
+) {
+  if (previous.state !== "BOOKED" || slot.state !== "BOOKED") return false;
+  const previousStart = Date.parse(previous.startTime);
+  const start = Date.parse(slot.startTime);
+  if (!(start > previousStart)) return false;
+  // The occupied end (visit end + buffer) must reach this cell, so a real gap still splits.
+  const previousEnd = Date.parse(previous.endTime);
+  const covered =
+    start - previousStart <= intervalMinutes * 60_000 ||
+    (Number.isFinite(previousEnd) && start < previousEnd);
+  if (!covered) return false;
+  const previousId = previous.appointmentId?.trim();
+  const id = slot.appointmentId?.trim();
+  if (previousId || id) return previousId === id;
+  return (
+    Number.isFinite(previousEnd) &&
+    previousEnd === Date.parse(slot.endTime)
+  );
 }

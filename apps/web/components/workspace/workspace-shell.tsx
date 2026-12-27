@@ -5,21 +5,17 @@ import { InstallAppButton } from "@/components/pwa-provider";
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
+import { requestOpenAppointment } from "@/lib/open-appointment";
 import {
   Bell,
-  ArchiveRestore,
   CalendarDays,
-  PhoneCall,
   CalendarPlus2,
-  CircleDollarSign,
+  ChevronRight,
   CircleUserRound,
-  LayoutGrid,
+  Home,
   LogOut,
-  PackageSearch,
-  Settings,
-  Stethoscope,
+  PhoneCall,
   UserSquare2,
-  Users,
   type LucideIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -31,6 +27,7 @@ import {
   MobileWorkspaceMoreSheet,
 } from "@/components/workspace/mobile-workspace-nav";
 import { useWorkspaceApp } from "@/components/workspace/app-state";
+import { GlobalClientSearch } from "@/components/workspace/global-client-search";
 import { QuickBookSurface } from "@/components/workspace/quick-book-surface";
 import { useQuickBook } from "@/components/workspace/quick-book-provider";
 import {
@@ -38,67 +35,29 @@ import {
   useSecureSignOut,
 } from "@/components/workspace/secure-sign-out";
 import type { SessionUser } from "@/lib/domain";
+import {
+  activePrimaryNav,
+  primaryNavItems,
+  profileMenuLinks,
+  scheduleRoute,
+  workspacePageTitle,
+  type PrimaryNavKey,
+} from "@/lib/workspace-nav";
+import { useWorkspaceModules } from "@/components/workspace/use-workspace-modules";
 
-type NavItem = {
-  href: string;
-  icon: LucideIcon;
-  label: string;
-  roles?: SessionUser["role"][];
-  requiresProvider?: boolean;
-  requiresInventory?: boolean;
-  requiresStaff?: boolean;
-  requiresSettings?: boolean;
+const primaryIcons: Record<PrimaryNavKey, LucideIcon> = {
+  today: Home,
+  schedule: CalendarDays,
+  followups: PhoneCall,
+  clients: UserSquare2,
 };
 
-const financeRoles: SessionUser["role"][] = [
-  "Owner",
-  "Admin",
-  "Manager",
-  "Receptionist",
-  "Scheduler",
-  "Finance",
-];
-const archiveRoles: SessionUser["role"][] = ["Owner", "Admin"];
-
-const navigationItems: NavItem[] = [
-  { href: "/dashboard", icon: LayoutGrid, label: "Overview" },
-  { href: "/my-schedule", icon: Stethoscope, label: "My schedule", requiresProvider: true },
-  { href: "/reservations", icon: CalendarDays, label: "Reservations" },
-  { href: "/clients", icon: UserSquare2, label: "Clients" },
-  { href: "/followups", icon: PhoneCall, label: "Follow-ups", roles: ["Owner", "Admin", "Manager", "Receptionist", "Scheduler", "Provider"] },
-  { href: "/billing", icon: CircleDollarSign, label: "Finance", roles: financeRoles },
-  { href: "/inventory", icon: PackageSearch, label: "Inventory", requiresInventory: true },
-  { href: "/staff", icon: Users, label: "Staff", requiresStaff: true },
-  { href: "/archive", icon: ArchiveRestore, label: "Archive center", roles: archiveRoles },
-  { href: "/settings", icon: Settings, label: "Settings", requiresSettings: true },
-];
-
-function isVisible(
-  item: NavItem,
-  user: SessionUser,
-  canAccessInventory: boolean,
-  canAccessStaff: boolean,
-  canAccessSettings: boolean,
-) {
-  if (item.requiresProvider && !user.providerId) {
-    return false;
-  }
-  if (item.requiresInventory && !canAccessInventory) {
-    return false;
-  }
-  if (item.requiresStaff && !canAccessStaff) {
-    return false;
-  }
-  if (item.requiresSettings && !canAccessSettings) {
-    return false;
-  }
-  const effectiveRoles = user.effectiveRoles?.length ? user.effectiveRoles : [user.role];
-  return !item.roles || effectiveRoles.some((role) => item.roles?.includes(role));
-}
-
-function isCurrentPath(pathname: string, href: string) {
-  return pathname === href || (href !== "/dashboard" && pathname.startsWith(href));
-}
+const sidebarLinkClass = (active: boolean) =>
+  `flex min-h-10 items-center gap-3 rounded-md px-2.5 py-2 text-sm transition-colors ${
+    active
+      ? "bg-[var(--color-selected)] font-semibold text-[var(--selected-text)]"
+      : "text-[var(--foreground)] hover:bg-[var(--color-hover)]"
+  }`;
 
 export function WorkspaceShell({ children }: { children: ReactNode }) {
   const headerRef = useRef<HTMLElement>(null);
@@ -119,6 +78,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
   const [activePopover, setActivePopover] = useState<"notifications" | "profile" | null>(null);
   const [isAttentionHovered, setIsAttentionHovered] = useState(false);
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+  const modules = useWorkspaceModules();
 
   useEffect(() => {
     const header = headerRef.current;
@@ -135,25 +95,19 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
       return;
     }
 
-    const timer = window.setTimeout(() => clearToast(), 3000);
+    const timer = window.setTimeout(() => clearToast(), toast.tone === "warning" ? 10000 : 3000);
     return () => window.clearTimeout(timer);
   }, [clearToast, toast]);
 
-  const visibleNavItems = useMemo(() => {
-    if (!sessionUser) {
-      return [];
-    }
-
-    return navigationItems.filter((item) =>
-      isVisible(
-        item,
-        sessionUser,
-        workspaceBootstrap.context.capabilities.canAccessInventory,
-        workspaceBootstrap.context.capabilities.canAccessStaff,
-        workspaceBootstrap.context.capabilities.canAccessSettings,
-      ),
-    );
-  }, [sessionUser, workspaceBootstrap.context.capabilities.canAccessInventory, workspaceBootstrap.context.capabilities.canAccessSettings, workspaceBootstrap.context.capabilities.canAccessStaff]);
+  const capabilities = workspaceBootstrap.context.capabilities;
+  const primaryItems = useMemo(
+    () => (sessionUser ? primaryNavItems(sessionUser, modules) : []),
+    [modules, sessionUser],
+  );
+  const menuLinks = useMemo(
+    () => (sessionUser ? profileMenuLinks(sessionUser, capabilities, modules) : []),
+    [capabilities, modules, sessionUser],
+  );
 
   const notifications = useMemo(() => {
     if (data.dataScope === "shell") {
@@ -188,18 +142,13 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
     return <WorkspaceShellSkeleton label="Loading workspace" pathname={pathname} />;
   }
 
+  // The schedule screens draw their own copy of the bottom bar (with their own booking entry).
   const hasModuleOwnedMobileNav =
-    pathname.startsWith("/dashboard") ||
     pathname.startsWith("/reservations") ||
     pathname.startsWith("/my-schedule");
-  const sessionRoles = sessionUser.effectiveRoles?.length ? sessionUser.effectiveRoles : [sessionUser.role];
-  const hasBillingAccess = sessionRoles.some((role) => financeRoles.includes(role));
-  const hasSettingsAccess = workspaceBootstrap.context.capabilities.canAccessSettings;
-  const hasArchiveAccess = sessionRoles.some((role) => archiveRoles.includes(role));
-  const hasInventoryAccess = workspaceBootstrap.context.capabilities.canAccessInventory;
-  const hasStaffAccess = workspaceBootstrap.context.capabilities.canAccessStaff;
-  const scheduleHref = sessionUser.providerId ? "/my-schedule" : "/reservations";
-  const pageTitle = visibleNavItems.find((item) => isCurrentPath(pathname, item.href))?.label ?? "Workspace";
+  const scheduleHref = scheduleRoute(sessionUser, modules);
+  const currentPrimary = activePrimaryNav(pathname);
+  const pageTitle = workspacePageTitle(pathname, menuLinks);
   const locationName = workspaceBootstrap.locations[0]?.name ?? data.locations[0]?.name;
 
   return (
@@ -219,23 +168,30 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
           </div>
 
           <nav aria-label="Workspace navigation" className="mt-4 min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain pr-1">
-            {visibleNavItems.map((item) => {
-              const Icon = item.icon;
-              const active = isCurrentPath(pathname, item.href);
+            {primaryItems.map((item, index) => {
+              const Icon = primaryIcons[item.key];
+              const active = currentPrimary === item.key;
               return (
-                <Link
-                  aria-current={active ? "page" : undefined}
-                  className={`flex min-h-10 items-center gap-3 rounded-md px-2.5 py-2 text-sm transition-colors ${
-                    active
-                      ? "bg-[var(--color-selected)] font-medium text-[var(--color-primary-hover)]"
-                      : "text-[var(--foreground)] hover:bg-[var(--color-hover)]"
-                  }`}
-                  href={item.href}
-                  key={item.href}
-                >
-                  <Icon aria-hidden="true" size={16} />
-                  <span>{item.label}</span>
-                </Link>
+                <div key={item.href}>
+                  <Link
+                    aria-current={active ? "page" : undefined}
+                    className={sidebarLinkClass(active)}
+                    href={item.href}
+                  >
+                    <Icon aria-hidden="true" size={16} />
+                    <span>{item.label}</span>
+                  </Link>
+                  {index === 1 && canQuickBook ? (
+                    <button
+                      className="mt-0.5 flex min-h-10 w-full items-center gap-3 rounded-md bg-[var(--accent)] px-2.5 py-2 text-left text-sm font-semibold text-white transition hover:bg-[var(--accent-strong)]"
+                      onClick={() => openQuickBook()}
+                      type="button"
+                    >
+                      <CalendarPlus2 aria-hidden="true" size={16} />
+                      <span>Book appointment</span>
+                    </button>
+                  ) : null}
+                </div>
               );
             })}
           </nav>
@@ -251,7 +207,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
                 aria-label={`Open attention center${notifications.length ? `, ${notifications.length} items` : ""}`}
                 className={`flex min-h-10 w-full items-center gap-3 rounded-md px-2.5 py-2 text-left text-sm transition-colors ${
                   activePopover === "notifications" || isAttentionHovered
-                    ? "bg-[var(--color-selected)] text-[var(--color-primary-hover)]"
+                    ? "bg-[var(--color-selected)] font-semibold text-[var(--selected-text)]"
                     : "text-[var(--foreground)] hover:bg-[var(--color-hover)]"
                 }`}
                 onClick={() =>
@@ -262,7 +218,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
                 <Bell aria-hidden="true" size={16} />
                 <span className="flex-1">Attention</span>
                 {notifications.length ? (
-                  <span className="rounded-full bg-[var(--color-danger)] px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                  <span className="rounded-full bg-[var(--color-danger)] px-1.5 py-0.5 text-xs font-semibold text-white">
                     {notifications.length}
                   </span>
                 ) : null}
@@ -271,7 +227,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
                 <SidebarPopover title={activePopover === "notifications" ? "Attention center" : "Attention preview"}>
                   {attentionUsesRouteData ? (
                     <div className="px-3 py-3 text-sm text-[var(--text-muted)]">
-                      Open Overview for the current agenda and follow-ups.
+                      Open Today for the current agenda and follow-ups.
                     </div>
                   ) : notifications.length ? (
                     notifications.slice(0, activePopover === "notifications" ? undefined : 3).map((item) => (
@@ -306,6 +262,11 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
               {activePopover === "profile" ? (
                 <ProfileMenu
                   inSidebar
+                  links={menuLinks}
+                  onNavigate={(href) => {
+                    setActivePopover(null);
+                    router.push(href);
+                  }}
                   isLogoutBlocked={isBlocked}
                   isLoggingOut={isSigningOut}
                   onLogout={requestSignOut}
@@ -329,7 +290,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
         <div className="flex min-w-0 flex-col">
           <header ref={headerRef} className="sticky top-[env(safe-area-inset-top)] z-20 border-b border-[var(--border)] bg-[var(--surface)]/95 backdrop-blur">
             <div className="flex min-h-14 items-center justify-between gap-3 px-4 py-2 lg:px-6">
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1 lg:flex-initial">
                 <h1 className="sr-only">{pageTitle}</h1>
                 <div className="truncate text-sm font-medium text-[var(--foreground)]">
                   {data.organization.name}
@@ -339,18 +300,9 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
                 ) : null}
               </div>
 
-              <div className="flex shrink-0 items-center gap-1.5">
-                {canQuickBook ? (
-                  <button
-                    className="hidden h-9 items-center gap-2 rounded-md bg-[var(--accent)] px-3 text-sm font-semibold text-white transition hover:bg-[var(--accent-strong)] lg:inline-flex"
-                    onClick={() => openQuickBook()}
-                    type="button"
-                  >
-                    <CalendarPlus2 aria-hidden="true" size={16} />
-                    Book appointment
-                  </button>
-                ) : null}
-                <CalendarModeToggle mode={calendarMode} onChange={setCalendarMode} />
+              <div className="flex shrink-0 items-center justify-end gap-0.5 lg:min-w-0 lg:flex-1 lg:gap-1.5">
+                <GlobalClientSearch />
+                <CalendarModeToggle className="[&>button]:px-2 lg:[&>button]:px-3" mode={calendarMode} onChange={setCalendarMode} />
                 <div className="relative lg:hidden">
                   <button
                     aria-expanded={activePopover === "notifications"}
@@ -368,7 +320,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
                     <PopoverCard title="Notifications">
                       {attentionUsesRouteData ? (
                         <div className="px-3 py-3 text-sm text-[var(--text-muted)]">
-                          Open Overview for the current agenda and follow-ups.
+                          Open Today for the current agenda and follow-ups.
                         </div>
                       ) : notifications.length ? (
                         notifications.map((item) => (
@@ -383,26 +335,19 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
                     </PopoverCard>
                   ) : null}
                 </div>
-                <div className="relative lg:hidden">
-                  <button
-                    aria-expanded={activePopover === "profile"}
-                    aria-label="Open profile menu"
-                    className="flex size-11 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--color-hover)] hover:text-[var(--foreground)] lg:size-9"
-                    onClick={() => setActivePopover((current) => (current === "profile" ? null : "profile"))}
-                    title="Profile menu"
-                    type="button"
-                  >
-                    <CircleUserRound aria-hidden="true" size={17} />
-                  </button>
-                  {activePopover === "profile" ? (
-                    <ProfileMenu
-                      isLogoutBlocked={isBlocked}
-                      isLoggingOut={isSigningOut}
-                      onLogout={requestSignOut}
-                      sessionUser={sessionUser}
-                    />
-                  ) : null}
-                </div>
+                <button
+                  aria-expanded={mobileMoreOpen}
+                  aria-label="Open profile menu"
+                  className="flex size-11 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--color-hover)] hover:text-[var(--foreground)] lg:hidden"
+                  onClick={() => {
+                    setActivePopover(null);
+                    setMobileMoreOpen(true);
+                  }}
+                  title="Profile and more"
+                  type="button"
+                >
+                  <CircleUserRound aria-hidden="true" size={17} />
+                </button>
               </div>
             </div>
           </header>
@@ -411,42 +356,47 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
         </div>
       </div>
 
+      {mobileMoreOpen ? (
+        <MobileWorkspaceMoreSheet
+          isLogoutBlocked={isBlocked}
+          isLoggingOut={isSigningOut}
+          onClose={() => setMobileMoreOpen(false)}
+          onLogout={requestSignOut}
+          onNavigate={(href) => {
+            setMobileMoreOpen(false);
+            router.push(href);
+          }}
+        />
+      ) : null}
       {!hasModuleOwnedMobileNav ? (
-        <>
-          {mobileMoreOpen ? (
-            <MobileWorkspaceMoreSheet
-              hasBillingAccess={hasBillingAccess}
-              hasInventoryAccess={hasInventoryAccess}
-              hasStaffAccess={hasStaffAccess}
-              hasMySchedule={Boolean(sessionUser.providerId)}
-              hasArchiveAccess={hasArchiveAccess}
-              hasSettingsAccess={hasSettingsAccess}
-              onClose={() => setMobileMoreOpen(false)}
-              isLogoutBlocked={isBlocked}
-              isLoggingOut={isSigningOut}
-              onLogout={requestSignOut}
-              onNavigate={(href) => {
-                setMobileMoreOpen(false);
-                router.push(href);
-              }}
-            />
-          ) : null}
-          <MobileWorkspaceBottomNav
-            active={pathname.startsWith("/reservations") || pathname.startsWith("/my-schedule") ? "schedule" : "more"}
-            canBook={canQuickBook}
-            onBook={() => openQuickBook()}
-            onMore={() => setMobileMoreOpen(true)}
-            onSchedule={() => router.push(scheduleHref)}
-          />
-        </>
+        <MobileWorkspaceBottomNav
+          canBook={canQuickBook}
+          onBook={() => openQuickBook()}
+          onSchedule={() => router.push(scheduleHref)}
+        />
       ) : null}
 
       {toast ? (
         <div
           aria-live="polite"
-          className="fixed bottom-24 right-4 z-40 rounded-md border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-sm shadow-[var(--card-shadow)] lg:bottom-4"
+          className={`fixed bottom-24 right-4 z-[60] flex max-w-[calc(100vw-2rem)] items-center gap-3 rounded-md border px-4 py-3 text-sm shadow-[var(--card-shadow)] lg:bottom-4 ${toast.tone === "warning" ? "border-amber-300 bg-[#fff7e0] text-[#7a5200]" : "border-[var(--border)] bg-[var(--surface)]"}`}
+          role={toast.tone === "warning" ? "alert" : undefined}
         >
-          {toast.message}
+          <span>{toast.message}</span>
+          {toast.action ? (
+            <button
+              className="min-h-10 shrink-0 rounded-md border border-amber-400 bg-white px-3 font-medium text-[var(--foreground)]"
+              onClick={() => {
+                const appointmentId = toast.action!.appointmentId;
+                clearToast();
+                if (!["/reservations", "/my-schedule", "/today"].some((root) => pathname?.startsWith(root))) router.push(scheduleHref);
+                requestOpenAppointment(appointmentId);
+              }}
+              type="button"
+            >
+              {toast.action.label}
+            </button>
+          ) : null}
         </div>
       ) : null}
       <QuickBookSurface />
@@ -480,10 +430,14 @@ function ProfileMenu({
   inSidebar = false,
   isLogoutBlocked,
   isLoggingOut,
+  links,
   onLogout,
+  onNavigate,
   sessionUser,
 }: {
   inSidebar?: boolean;
+  links: Array<{ href: string; label: string }>;
+  onNavigate: (href: string) => void;
   isLogoutBlocked: boolean;
   isLoggingOut: boolean;
   onLogout: () => void;
@@ -494,6 +448,21 @@ function ProfileMenu({
       <div className="text-sm font-medium text-[var(--foreground)]">{sessionUser.name}</div>
       <div className="mt-1 text-xs text-[var(--text-muted)]">{sessionUser.role}</div>
       <div className="mt-3 text-xs text-[var(--text-muted)]">{sessionUser.email}</div>
+      {links.length ? (
+        <nav aria-label="More workspace pages" className="mt-3 space-y-0.5 border-t border-[var(--border)] pt-2">
+          {links.map((link) => (
+            <button
+              className="flex min-h-10 w-full items-center justify-between rounded-md px-2 py-2 text-left text-sm text-[var(--foreground)] hover:bg-[var(--color-hover)]"
+              key={link.href}
+              onClick={() => onNavigate(link.href)}
+              type="button"
+            >
+              <span>{link.label}</span>
+              <ChevronRight aria-hidden="true" size={14} />
+            </button>
+          ))}
+        </nav>
+      ) : null}
       <div className="mt-3"><InstallAppButton /></div>
       <button
         className="mt-4 flex min-h-9 w-full items-center justify-center gap-2 rounded-md border border-[var(--border)] px-3 py-2 text-sm text-[var(--danger)] hover:bg-[var(--danger-soft)]"

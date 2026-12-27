@@ -81,6 +81,11 @@ export function assertClinicOperatorForLocation(subject: AuthorizationRoleSubjec
   }
 }
 
+/** May this actor see client details of a visit at that location? */
+export function canSeeLocationDetails(subject: AuthorizationRoleSubject, locationId: string | null | undefined) {
+  return effectiveRoleUnionForLocation(subject, locationId).length > 0;
+}
+
 export function assertFinanceOperatorForLocation(subject: AuthorizationRoleSubject, locationId: string | null | undefined) {
   if (!locationId || !hasAnyRoleForLocation(subject, financeRoles, locationId)) {
     throw new ForbiddenException("You are not allowed to manage billing at this location");

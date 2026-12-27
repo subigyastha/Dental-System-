@@ -2,29 +2,46 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { Button, Panel } from "@/components/ui";
+import { Button } from "@/components/ui";
 import { KoiSectionLoader } from "@/components/koi-loader";
-import { Drawer, EmptyState, Field, PageHeader, inputClassName } from "./elements";
+import { Drawer, EmptyState, PageHeader } from "./elements";
 import { useQuickBook } from "./quick-book-provider";
 import { apiFetchJson } from "@/lib/api-client";
 import { isAbortedRequest, requestErrorMessage } from "@/lib/request-error";
-import { type FollowupResponse } from "@/lib/followup-work";
+import { orderTodayFollowups, type FollowupResponse } from "@/lib/followup-work";
 import { StaffFollowupDialog } from "./staff-followup-actions";
+import { WhatsappButton } from "./whatsapp-action";
+
 import { FollowupClientSuggestions } from "./followup-client-suggestions";
 import { followupDateLabel } from "@/lib/staff-followup";
 import { NewFollowupDrawer } from "./new-followup-drawer";
-import { DataTable, DataTableControls, type TableSort } from "./data-table";
+import { DataTable, DataTableControls, RowMenu, SegmentedControl, StatusChip, ToolbarSelect, type TableSort } from "./data-table";
+type ClinicContact = { name: string; phone: string | null };
+type WhatsappProps = { clinic?: ClinicContact | null; onWhatsappSaved?: (message: string) => void };
+
+/** "Sent, waiting for reply" until a staff-logged response arrives after the send. */
+function WhatsappWaiting({ task }: { task: FollowupWorkTask }) {
+  if (!task.lastWhatsappSentAtIso || (task.lastResponse && task.lastResponse.atIso > task.lastWhatsappSentAtIso)) return null;
+  return <p className="text-xs font-medium">WhatsApp sent, waiting for reply · {dateTime(task.lastWhatsappSentAtIso)}</p>;
+}
+
+function TaskWhatsapp({ task, clinic, onWhatsappSaved, compact }: { task: FollowupWorkTask; compact?: boolean } & WhatsappProps) {
+  if (!clinic || !onWhatsappSaved || task.status === "Done" || !task.canManage) return null;
+  return <WhatsappButton compact={compact} onSaved={onWhatsappSaved} context={{ customerId: task.customerId, name: task.client.name, number: task.client.whatsappNumber ?? null, clinic,
+    visitId: task.appointmentId, visitAtIso: task.visit?.startsAtIso ?? null, upcomingVisit: null, taskId: task.id }} />;
+}
 
 type Response = { label: string; note: string | null; atIso: string; nextContactAtIso: string | null; response?: string | null };
 export type FollowupWorkTask = {
   id: string; customerId: string; appointmentId: string | null; type: string; status: string;
   summary: string; nextAction: string; dueAtIso: string; updatedAtIso: string; canManage: boolean;
   dateOnly?: boolean | null;
-  client: { name: string; phone: string; code: string | null };
+  client: { name: string; phone: string; code: string | null; whatsappNumber?: string | null };
+  lastWhatsappSentAtIso?: string | null;
   visit: { startsAtIso: string; label: string | null; locationId: string | null; provider: string; providerId?: string } | null;
   lastResponse: Response | null;
 };
-type Queue = { items: FollowupWorkTask[]; total: number; statusCounts: Record<string, number>; page: { hasMore: boolean; nextCursor: string | null } };
+type Queue = { items: FollowupWorkTask[]; clinic?: { name: string; phone: string | null } | null; total: number; statusCounts: Record<string, number>; page: { hasMore: boolean; nextCursor: string | null } };
 type Detail = { task: FollowupWorkTask; history: Array<Response & { id: string; actor: string }>; hasOlderHistory: boolean; nextHistoryCursor: string | null };
 export const followupStatuses = [["Open", "To contact"], ["InProgress", "In progress"], ["Waiting", "Waiting"], ["Blocked", "Provider review"], ["Done", "Done"]] as const;
 const statusLabel = (status: string) => followupStatuses.find(([key]) => key === status)?.[1] ?? status;
@@ -48,6 +65,7 @@ export function FollowupWorkQueue({ customerId, appointmentId, compact = false }
   const [selected, setSelected] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const noticeRef = useRef<HTMLParagraphElement | null>(null);
+  const whatsappSaved = (message: string) => { setNotice(message); setCursor(null); setRevision(n => n + 1); window.requestAnimationFrame(() => noticeRef.current?.focus()); };
   const selectedTask = useRef<FollowupWorkTask | null>(null);
   const [selectedAction, setSelectedAction] = useState<"log" | "schedule" | "history">("log");
   const { canOpen: canBook, openQuickBook } = useQuickBook();
@@ -58,7 +76,7 @@ export function FollowupWorkQueue({ customerId, appointmentId, compact = false }
   if (appointmentId) { params.set("appointmentId", appointmentId); params.set("purpose", "post_visit"); }
   const path = "/followups?" + params.toString();
   const startBooking = (task: FollowupWorkTask) => openQuickBook({ locationId: task.visit?.locationId ?? undefined,
-    refs: { customerId: task.customerId, ...(task.visit?.providerId ? { providerId: task.visit.providerId } : {}) } });
+    refs: { customerId: task.customerId, followupTaskId: task.id, ...(task.visit?.providerId ? { providerId: task.visit.providerId } : {}) } });
   const openTask = (id: string, response?: FollowupResponse) => {
     const task = queue?.items.find(item => item.id === id);
     if (!task) return;
@@ -95,42 +113,60 @@ export function FollowupWorkQueue({ customerId, appointmentId, compact = false }
   return <div className="min-w-0 space-y-4">
     {!compact ? <PageHeader title="Follow-ups" subtitle="Plan contact, see what needs attention, and record the result." action={<Button onClick={() => setCreating(true)}>New follow-up</Button>} /> : null}
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <div className="flex gap-2" role="group" aria-label="Follow-up display">{([ ["table", "Table"], ["board", "Status board"] ] as const).map(([key, label]) => <button type="button" key={key} className={"min-h-10 rounded-md border px-3 text-sm font-medium " + (layout === key ? "border-[var(--accent)] bg-[var(--accent)] text-white" : "border-[var(--border)] bg-[var(--surface)]")} aria-pressed={layout === key} onClick={() => setLayout(key)}>{label}</button>)}</div>
+      <div className="flex gap-2" role="group" aria-label="Follow-up display">{([ ["table", "Table"], ["board", "Status board"] ] as const).map(([key, label]) => <button type="button" key={key} className={"min-h-10 rounded-md border px-3 text-sm font-medium " + (layout === key ? "border-[var(--selected-border)] bg-[var(--accent-soft)] text-[var(--selected-text)]" : "border-[var(--border)] bg-[var(--surface)]")} aria-pressed={layout === key} onClick={() => setLayout(key)}>{label}</button>)}</div>
     </div>
     <DataTableControls search={query} onSearch={value => { setCursor(null); setQuery(value); }} searchLabel="Search follow-ups" placeholder="Client, phone or reason" sort={sort} sortOptions={[{ value: "due", label: "Due date" }, { value: "client", label: "Client" }, { value: "status", label: "Status" }, { value: "updated", label: "Last updated" }]} onSort={changeSort} onReset={reset}>
-      <Field label="Status"><select className={inputClassName} value={status} onChange={event => { setCursor(null); setStatus(event.target.value); }}><option value="">All statuses</option>{followupStatuses.map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></Field>
-      <Field label="Due date"><select className={inputClassName} value={period} onChange={event => { setCursor(null); setPeriod(event.target.value); }}><option value="">Any date</option><option value="overdue">Overdue</option><option value="today">Today</option><option value="future">Upcoming</option></select></Field>
+      <SegmentedControl label="Status" value={status} onChange={value => { setCursor(null); setStatus(value); }} options={[["", "All"], ["Open", "To contact"], ["Waiting", "Waiting"], ["Blocked", "Review"], ["Done", "Done"]]} />
+      <ToolbarSelect label="Due date" allLabel="Any date" value={period} onChange={value => { setCursor(null); setPeriod(value); }} options={[["overdue", "Overdue"], ["today", "Today"], ["future", "Upcoming"]]} />
     </DataTableControls>
     {notice ? <p className="text-sm" ref={noticeRef} role="status" tabIndex={-1}>{notice}</p> : null}
     {error ? <EmptyState title="Follow-ups could not be loaded" body={error} actionLabel="Refresh list" onAction={() => { setCursor(null); setRevision(n => n + 1); }} /> : !queue ? <KoiSectionLoader label="Loading follow-ups" /> : <>
       <p className="text-sm text-[var(--text-muted)]" role="status">Showing {queue.items.length} of {queue.total} matching follow-ups</p>
-      {!queue.items.length ? <EmptyState title="No matching follow-ups" body="Try another search or reset filters. Create a follow-up when needed." actionLabel="Reset filters" onAction={reset} /> : layout === "table" ? <Panel><FollowupWorkTable items={queue.items} sort={sort} onSort={changeSort} onOpen={openTask} onSchedule={id => openTask(id, "reschedule")} onHistory={id => { openTask(id); setSelectedAction("history"); }} onBook={canBook ? startBooking : undefined} /></Panel>
-        : <FollowupStatusBoard items={queue.items} counts={queue.statusCounts} onOpen={openTask} onSchedule={id => openTask(id, "reschedule")} onBook={canBook ? startBooking : undefined} />}
+      {!queue.items.length ? <EmptyState title="No matching follow-ups" body="Try another search or reset filters. Create a follow-up when needed." actionLabel="Reset filters" onAction={reset} /> : layout === "table" ? <FollowupWorkTable items={period === "today" && sort.key === "due" && sort.direction === "asc" ? orderTodayFollowups(queue.items) : queue.items} sort={sort} onSort={changeSort} onOpen={openTask} onSchedule={id => openTask(id, "reschedule")} onHistory={id => { openTask(id); setSelectedAction("history"); }} onBook={canBook ? startBooking : undefined} clinic={queue.clinic} onWhatsappSaved={whatsappSaved} />
+        : <FollowupStatusBoard items={period === "today" ? orderTodayFollowups(queue.items) : queue.items} counts={queue.statusCounts} onOpen={openTask} onSchedule={id => openTask(id, "reschedule")} onBook={canBook ? startBooking : undefined} clinic={queue.clinic} onWhatsappSaved={whatsappSaved} />}
       {queue.page.hasMore ? <Button loading={loadingMore} onClick={() => setCursor(queue.page.nextCursor)} variant="secondary">Load more follow-ups</Button> : null}
     </>}
     {!compact ? <details className="rounded-lg border border-[var(--border)] p-4" onToggle={event => setDiscoveryOpen(event.currentTarget.open)}><summary className="cursor-pointer text-sm font-medium">Find clients to contact</summary><div className="mt-4 space-y-4"><div className="flex flex-wrap gap-2">{([ ["recent", "Recent visits"], ["not_contacted", "Not contacted"] ] as const).map(([key, label]) => <Button key={key} variant={discovery === key ? "primary" : "secondary"} onClick={() => setDiscovery(key)}>{label}</Button>)}</div>{discoveryOpen ? <FollowupClientSuggestions key={discovery} preset={discovery} /> : null}</div></details> : null}
     {creating ? <NewFollowupDrawer onClose={() => setCreating(false)} /> : null}
-    {selected && selectedTask.current && selectedAction !== "history" ? <StaffFollowupDialog key={selected} action={selectedAction} context={{ customerId: selectedTask.current.customerId, appointmentId: selectedTask.current.appointmentId, name: selectedTask.current.client.name, taskId: selected, updatedAtIso: selectedTask.current.updatedAtIso, dueAtIso: selectedTask.current.dueAtIso, dateOnly: selectedTask.current.dateOnly, reason: selectedTask.current.nextAction }} onClose={() => setSelected(null)} onSaved={() => { const clientId = selectedTask.current!.customerId; setNotice(selectedAction === "log" ? "Contact recorded. No new reminder was created." : "Follow-up scheduled."); setSelected(null); setCursor(null); setRevision(n => n + 1); window.dispatchEvent(new CustomEvent("clinicflow:followup-changed", { detail: { clientId } })); window.requestAnimationFrame(() => noticeRef.current?.focus()); }} /> : null}
+    {selected && selectedTask.current && selectedAction !== "history" ? <StaffFollowupDialog key={selected} action={selectedAction} onBook={canBook && selectedTask.current.canManage ? (task => () => startBooking(task))(selectedTask.current) : undefined} context={{ customerId: selectedTask.current.customerId, appointmentId: selectedTask.current.appointmentId, name: selectedTask.current.client.name, taskId: selected, updatedAtIso: selectedTask.current.updatedAtIso, dueAtIso: selectedTask.current.dueAtIso, dateOnly: selectedTask.current.dateOnly, reason: selectedTask.current.nextAction }} onClose={() => setSelected(null)} onSaved={() => { const clientId = selectedTask.current!.customerId; setNotice(selectedAction === "log" ? "Call saved." : "Follow-up scheduled."); setSelected(null); setCursor(null); setRevision(n => n + 1); window.dispatchEvent(new CustomEvent("clinicflow:followup-changed", { detail: { clientId } })); window.requestAnimationFrame(() => noticeRef.current?.focus()); }} /> : null}
     {selected && selectedAction === "history" ? <FollowupResponseDrawer key={selected} id={selected} onClose={() => setSelected(null)} /> : null}
   </div>;
 }
 
-export function FollowupWorkTable({ items, onOpen, onBook, onSchedule, onHistory, sort, onSort }: { items: FollowupWorkTask[]; onOpen: (id: string) => void; onBook?: (task: FollowupWorkTask) => void; onSchedule?: (id: string) => void; onHistory?: (id: string) => void; sort?: TableSort; onSort?: (value: TableSort) => void }) {
+const statusTone = (status: string): "default" | "accent" | "warning" | "plain" => status === "Done" ? "plain" : status === "InProgress" ? "accent" : status === "Waiting" || status === "Blocked" ? "warning" : "default";
+const date = (value: string) => new Intl.DateTimeFormat("en-NP", { timeZone: "Asia/Kathmandu", day: "numeric", month: "short", year: "numeric" }).format(new Date(value));
+const isLate = (task: FollowupWorkTask, now = Date.now()) => task.status !== "Done" && Date.parse(task.dueAtIso) < (task.dateOnly ? now - 86400000 : now);
+
+export function FollowupWorkTable({ items, onOpen, onBook, onSchedule, onHistory, sort, onSort, clinic, onWhatsappSaved }: { items: FollowupWorkTask[]; onOpen: (id: string) => void; onBook?: (task: FollowupWorkTask) => void; onSchedule?: (id: string) => void; onHistory?: (id: string) => void; sort?: TableSort; onSort?: (value: TableSort) => void } & WhatsappProps) {
   return <DataTable caption="Follow-up work list, one task per visit or recall" sort={sort} onSort={onSort} columns={[
-    { key: "client", label: "Client / contact", sortable: true }, { key: "visit", label: "Visit / reason", className: "hidden sm:table-cell" },
+    { key: "client", label: "Client / contact", sortable: true, className: "sm:w-[19%]" }, { key: "visit", label: "Visit / reason", className: "hidden sm:table-cell" },
     { key: "response", label: "Last response", className: "hidden sm:table-cell" }, { key: "due", label: "Next action", sortable: true, className: "hidden sm:table-cell" },
-    { key: "status", label: "Status", sortable: true, className: "hidden sm:table-cell" }, { key: "action", label: "Action" },
-  ]}>{items.map(task => <tr key={task.id}>
-      <td className="break-words px-3 py-4 align-top sm:px-4"><Link className="font-medium text-[var(--accent)] underline underline-offset-2" href={"/clients/" + encodeURIComponent(task.customerId)}>{task.client.name}</Link><p className="mt-1">{task.client.phone || "No phone recorded"}</p><p className="text-xs text-[var(--text-muted)]">{task.client.code}</p><div className="mt-3 space-y-2 text-xs sm:hidden"><p>{task.summary}</p><p>{task.status === "Done" ? "Finished" : dateTime(task.dueAtIso, task.dateOnly)}</p><p>{task.nextAction}</p>{task.lastResponse ? <div><p>{task.lastResponse.label}</p>{task.lastResponse.note ? <p className="mt-1 whitespace-pre-wrap">{task.lastResponse.note}</p> : null}</div> : null}</div></td>
-      <td className="hidden break-words px-4 py-4 align-top sm:table-cell"><p className="font-medium">{task.summary}</p><p className="mt-1 text-xs text-[var(--text-muted)]">{taskType(task.type)}</p>{task.visit ? <p className="mt-1 text-xs text-[var(--text-muted)]">{dateTime(task.visit.startsAtIso)} · {task.visit.provider}</p> : null}</td>
-      <td className="hidden break-words px-4 py-4 align-top sm:table-cell">{task.lastResponse ? <><p>{task.lastResponse.label}</p>{task.lastResponse.note ? <p className="mt-1 whitespace-pre-wrap text-[var(--text-muted)]">{task.lastResponse.note}</p> : null}<p className="mt-2 text-xs text-[var(--text-muted)]">{dateTime(task.lastResponse.atIso)}</p></> : <span className="text-[var(--text-muted)]">No response recorded</span>}</td>
-      <td className="hidden break-words px-4 py-4 align-top sm:table-cell"><p className="font-medium">{task.status === "Done" ? "Finished" : dateTime(task.dueAtIso, task.dateOnly)}</p><p className="mt-1 text-[var(--text-muted)]">{task.nextAction}</p>{task.status === "Blocked" ? <p className="mt-1 text-xs">Provider review required</p> : null}</td>
-      <td className="hidden break-words px-4 py-4 align-top sm:table-cell">{statusLabel(task.status)}</td>
-      <td className="space-y-2 px-3 py-4 align-top sm:px-4 [&_button]:h-auto [&_button]:min-h-10 [&_button]:w-full [&_button]:whitespace-normal [&_button]:py-2"><p className="text-xs text-[var(--text-muted)] sm:hidden">{statusLabel(task.status)}</p>{task.status !== "Done" && task.canManage && task.lastResponse?.response === "appointment_needed" && onBook ? <Button onClick={() => onBook(task)}>Book appointment</Button> : null}<Button onClick={() => onOpen(task.id)} variant="secondary">{task.status === "Done" || !task.canManage ? "View history" : "Log follow-up"}</Button>{task.status !== "Done" && task.canManage ? <>{onSchedule ? <Button variant="ghost" onClick={() => onSchedule(task.id)}>Reschedule</Button> : null}{onHistory ? <Button variant="ghost" onClick={() => onHistory(task.id)}>View history</Button> : null}</> : null}</td>
-    </tr>)}</DataTable>;
+    { key: "status", label: "Status", sortable: true, className: "hidden sm:table-cell sm:w-32" }, { key: "action", label: "Action", className: "sm:w-[19.5rem]" },
+  ]}>{items.map(task => {
+    const open = task.status !== "Done" && task.canManage;
+    const late = isLate(task);
+    const needsAppointment = task.lastResponse?.response === "appointment_needed";
+    const menu = [
+      ...(open && onSchedule ? [{ label: "Reschedule", onSelect: () => onSchedule(task.id) }] : []),
+      ...(open && onHistory ? [{ label: "View history", onSelect: () => onHistory(task.id) }] : []),
+    ];
+    return <tr key={task.id}>
+      <td className="break-words px-3 py-3 sm:px-4"><Link className="font-semibold text-[var(--foreground)] hover:underline" href={"/clients/" + encodeURIComponent(task.customerId)}>{task.client.name}</Link>{task.client.phone ? <a className="block text-sm tabular-nums text-[var(--text-muted)] hover:underline" href={"tel:" + task.client.phone.replace(/[^\d+]/g, "")}>{task.client.phone}</a> : <p className="text-sm text-[var(--text-muted)]">No phone</p>}<WhatsappWaiting task={task} /><div className="mt-2 space-y-1 text-xs sm:hidden"><p>{task.summary}</p><p className={late ? "font-semibold text-[var(--danger)]" : ""}>{task.status === "Done" ? "Finished" : dateTime(task.dueAtIso, task.dateOnly)}{late ? " · late" : ""}</p>{task.lastResponse ? <p>{task.lastResponse.label}{task.lastResponse.note ? ` · ${task.lastResponse.note}` : ""}</p> : null}</div></td>
+      <td className="hidden break-words px-4 py-3 sm:table-cell"><p className="font-medium text-[var(--foreground)]">{task.summary}</p><p className="line-clamp-1 text-sm text-[var(--text-muted)]" title={taskType(task.type)}>{[task.visit ? date(task.visit.startsAtIso) : taskType(task.type), task.visit?.provider].filter(Boolean).join(" · ")}</p></td>
+      <td className="hidden break-words px-4 py-3 sm:table-cell">{task.lastResponse ? <><p className="text-[var(--foreground)]">{task.lastResponse.label}</p><p className="line-clamp-1 text-sm text-[var(--text-muted)]">{date(task.lastResponse.atIso)}{task.lastResponse.note ? ` · ${task.lastResponse.note}` : ""}</p></> : <span className="text-[var(--text-muted)]">None yet</span>}</td>
+      <td className="hidden break-words px-4 py-3 sm:table-cell"><p className={late ? "font-semibold text-[var(--danger)]" : "font-medium text-[var(--foreground)]"}>{task.status === "Done" ? "Finished" : dateTime(task.dueAtIso, task.dateOnly)}{late ? " · late" : ""}</p><p className="line-clamp-1 text-sm text-[var(--text-muted)]" title={task.nextAction}>{task.nextAction}</p></td>
+      <td className="hidden px-4 py-3 sm:table-cell"><StatusChip tone={statusTone(task.status)}>{statusLabel(task.status)}</StatusChip></td>
+      <td className="px-3 py-3 sm:px-4"><p className="mb-1 sm:hidden"><StatusChip tone={statusTone(task.status)}>{statusLabel(task.status)}</StatusChip></p><div className="flex flex-wrap items-center gap-1">
+        {open && onBook ? <Button className="h-10 px-3" variant={needsAppointment ? "primary" : "secondary"} onClick={() => onBook(task)}>Book<span className="sr-only"> appointment for {task.client.name}</span></Button> : null}
+        <Button className="h-10 whitespace-nowrap px-3" onClick={() => onOpen(task.id)} variant="secondary">{open ? "Log follow-up" : "View history"}</Button>
+        <TaskWhatsapp compact task={task} clinic={clinic} onWhatsappSaved={onWhatsappSaved} />
+        <RowMenu label={`More actions for ${task.client.name}`} items={menu} />
+      </div></td>
+    </tr>;
+  })}</DataTable>;
 }
 
-export function FollowupStatusBoard({ items, counts, onOpen, onSchedule, onBook }: { items: FollowupWorkTask[]; counts: Record<string, number>; onOpen: (id: string) => void; onSchedule: (id: string) => void; onBook?: (task: FollowupWorkTask) => void }) {
+export function FollowupStatusBoard({ items, counts, onOpen, onSchedule, onBook, clinic, onWhatsappSaved }: { items: FollowupWorkTask[]; counts: Record<string, number>; onOpen: (id: string) => void; onSchedule: (id: string) => void; onBook?: (task: FollowupWorkTask) => void } & WhatsappProps) {
   return <div className="grid min-w-0 gap-3 sm:grid-cols-2 lg:flex lg:items-start lg:overflow-x-auto lg:pb-3" role="region" tabIndex={0} aria-label="Follow-up status board">{followupStatuses.map(([status, label]) => {
     const tasks = items.filter(task => task.status === status);
     return <section key={status} aria-label={label} className="min-w-0 rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] p-3 lg:max-h-[70vh] lg:w-72 lg:shrink-0 lg:overflow-y-auto">
@@ -139,9 +175,9 @@ export function FollowupStatusBoard({ items, counts, onOpen, onSchedule, onBook 
       <div className="space-y-3">{tasks.map(task => <article key={task.id} className="min-w-0 space-y-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3 text-sm">
         <Link className="break-words font-medium text-[var(--accent)] underline" href={"/clients/" + encodeURIComponent(task.customerId)}>{task.client.name}</Link>
         <p className="break-words">{task.client.phone || "No phone recorded"}</p><p className="break-words">{task.summary}</p>
-        <p>Due: {dateTime(task.dueAtIso, task.dateOnly)}</p><p className="break-words text-[var(--text-muted)]">{task.nextAction}</p>
+        <p>Due: {dateTime(task.dueAtIso, task.dateOnly)}</p><p className="break-words text-[var(--text-muted)]">{task.nextAction}</p><WhatsappWaiting task={task} />
         {task.lastResponse ? <div className="break-words border-t border-[var(--border)] pt-2"><p>{task.lastResponse.label}</p>{task.lastResponse.note ? <p className="mt-1 whitespace-pre-wrap text-[var(--text-muted)]">{task.lastResponse.note}</p> : null}<p className="mt-1 text-xs text-[var(--text-muted)]">{dateTime(task.lastResponse.atIso)}</p></div> : <p className="text-[var(--text-muted)]">No response recorded</p>}
-        <div className="flex flex-wrap gap-2">{task.canManage && task.status !== "Done" ? <>{task.lastResponse?.response === "appointment_needed" && onBook ? <Button onClick={() => onBook(task)}>Book appointment</Button> : null}<Button onClick={() => onOpen(task.id)}>Log follow-up</Button><Button variant="ghost" onClick={() => onSchedule(task.id)}>Reschedule</Button></> : <Button variant="secondary" onClick={() => onOpen(task.id)}>View history</Button>}</div>
+        <div className="flex flex-wrap gap-2">{task.canManage && task.status !== "Done" ? <>{onBook ? <Button variant={task.lastResponse?.response === "appointment_needed" ? "primary" : "secondary"} onClick={() => onBook(task)}>Book<span className="sr-only"> appointment for {task.client.name}</span></Button> : null}<Button variant="secondary" onClick={() => onOpen(task.id)}>Log follow-up</Button><Button variant="ghost" onClick={() => onSchedule(task.id)}>Reschedule</Button></> : <Button variant="secondary" onClick={() => onOpen(task.id)}>View history</Button>}<TaskWhatsapp task={task} clinic={clinic} onWhatsappSaved={onWhatsappSaved} /></div>
       </article>)}</div>
       {!tasks.length ? <p className="text-sm text-[var(--text-muted)]">{counts[status] ? "More records available. Use Load more follow-ups below." : "No matching follow-ups."}</p> : null}
     </section>;

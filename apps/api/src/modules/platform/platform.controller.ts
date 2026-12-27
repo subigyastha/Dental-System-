@@ -3,6 +3,7 @@ import { Body, Controller, Get, Inject, Param, Post } from "@nestjs/common";
 import type { AuthSessionReference } from "../auth/auth.service";
 import { ServiceSession } from "../auth/request-session";
 import { CreateSupportAccessGrantDto } from "./dto/create-support-access-grant.dto";
+import { ModulePresetDto } from "./dto/module-preset.dto";
 import { RevokeSupportAccessGrantDto } from "./dto/revoke-support-access-grant.dto";
 import { UpdateFeatureFlagDto } from "./dto/update-feature-flag.dto";
 import { PlatformService } from "./platform.service";
@@ -25,6 +26,16 @@ export class PlatformController {
   @Post("features/:key/organizations/:organizationId")
   updateOverride(@Param("key") key: string, @Param("organizationId") organizationId: string, @Body() dto: UpdateFeatureFlagDto, @ServiceSession() authorization?: AuthSessionReference) {
     return this.platform.setOrganizationFeatureOverride(key, organizationId, dto, authorization);
+  }
+
+  @Get("organizations/:organizationId/modules")
+  organizationModules(@Param("organizationId") organizationId: string, @ServiceSession() authorization?: AuthSessionReference) {
+    return this.platform.listOrganizationModules(organizationId, authorization);
+  }
+
+  @Post("organizations/:organizationId/modules/core-only")
+  applyCoreOnly(@Param("organizationId") organizationId: string, @Body() dto: ModulePresetDto, @ServiceSession() authorization?: AuthSessionReference) {
+    return this.platform.applyCoreOnlyModules(organizationId, dto.reason, authorization);
   }
 
   @Get("support-access")

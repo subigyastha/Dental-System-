@@ -194,3 +194,66 @@ test("v1 errors preserve a safe domain reason for deterministic recovery", async
     globalThis.fetch = originalFetch;
   }
 });
+
+for (const [shape, refusal] of [
+  ["v1 envelope", { error: { code: "unauthenticated", message: "Invalid CSRF token" }, meta: { apiVersion: "v1", requestId: "r" } }],
+  ["plain", { message: "Invalid CSRF token" }],
+] as const) test(`a CSRF token made stale by another tab is refreshed once and the save retried (${shape})`, async () => {
+  const originalFetch = globalThis.fetch;
+  const originalWindow = globalThis.window;
+  Object.defineProperty(globalThis, "window", { configurable: true, value: new EventTarget() });
+  const requests: Array<{ url: string; csrf: string | null }> = [];
+  let ended = 0;
+  const unsubscribe = subscribeToSessionEnd(() => { ended++; });
+  rememberCsrfToken("stale-token");
+  globalThis.fetch = (async (url, init) => {
+    const csrf = new Headers(init?.headers).get("x-csrf-token");
+    requests.push({ url: String(url), csrf });
+    if (String(url) === "/api/auth/csrf") return Response.json({ csrfToken: "fresh-token" });
+    if (csrf === "stale-token") return Response.json(refusal, { status: 401 });
+    return Response.json({ ok: true });
+  }) as typeof fetch;
+  try {
+    const result = await apiFetchJson<{ ok: boolean }>("/v1/booking/confirm", { method: "POST", body: "{}" });
+    assert.deepEqual(result, { ok: true });
+    assert.deepEqual(requests.map((request) => request.url), ["/api/v1/booking/confirm", "/api/auth/csrf", "/api/v1/booking/confirm"]);
+    assert.equal(requests[2].csrf, "fresh-token");
+    assert.equal(ended, 0, "no sign-out");
+  } finally {
+    globalThis.fetch = originalFetch;
+    unsubscribe();
+    Object.defineProperty(globalThis, "window", { configurable: true, value: originalWindow });
+    rememberCsrfToken();
+  }
+});
+
+test("an expired session still signs out, and other 401s are not retried", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalWindow = globalThis.window;
+  Object.defineProperty(globalThis, "window", { configurable: true, value: new EventTarget() });
+  const urls: string[] = [];
+  let ended = 0;
+  const unsubscribe = subscribeToSessionEnd(() => { ended++; });
+  try {
+    rememberCsrfToken("stale-token");
+    globalThis.fetch = (async (url) => {
+      urls.push(String(url));
+      if (String(url) === "/api/auth/csrf") return Response.json({ message: "Unauthorized" }, { status: 401 });
+      return Response.json({ message: "Invalid CSRF token" }, { status: 401 });
+    }) as typeof fetch;
+    await assert.rejects(apiFetchJson("/v1/booking/confirm", { method: "POST", body: "{}" }));
+    assert.deepEqual(urls, ["/api/v1/booking/confirm", "/api/auth/csrf"]);
+    assert.ok(ended >= 1, "session end published");
+
+    urls.length = 0;
+    rememberCsrfToken("token");
+    globalThis.fetch = (async (url) => { urls.push(String(url)); return Response.json({ message: "Unauthorized" }, { status: 401 }); }) as typeof fetch;
+    await assert.rejects(apiFetchJson("/v1/booking/confirm", { method: "POST", body: "{}" }));
+    assert.deepEqual(urls, ["/api/v1/booking/confirm"], "a plain 401 is not retried");
+  } finally {
+    globalThis.fetch = originalFetch;
+    unsubscribe();
+    Object.defineProperty(globalThis, "window", { configurable: true, value: originalWindow });
+    rememberCsrfToken();
+  }
+});

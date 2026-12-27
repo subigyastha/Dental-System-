@@ -26,8 +26,10 @@ import {
 } from "./dto/finance-ledger.dto";
 import { FinanceLedgerService } from "./finance-ledger.service";
 import { V1ExceptionFilter, v1Envelope } from "./v1-contract";
+import { RequireModule } from "../module-switches/require-module";
 
 @Controller("v1/finance")
+@RequireModule("finance")
 @UseFilters(V1ExceptionFilter)
 export class FinanceV1Controller {
   constructor(

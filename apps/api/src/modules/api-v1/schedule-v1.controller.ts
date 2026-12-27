@@ -12,6 +12,7 @@ import { getNepalDayRangeFromDateKey } from "../../lib/nepal-time";
 import { ScheduleDayDto } from "./dto/schedule-day.dto";
 import { ScheduleBootstrapService } from "./schedule-bootstrap.service";
 import { V1ExceptionFilter, v1Envelope } from "./v1-contract";
+import { RequireModule } from "../module-switches/require-module";
 
 @Controller("v1/schedule")
 @UseFilters(V1ExceptionFilter)
@@ -25,7 +26,9 @@ export class ScheduleV1Controller {
     private readonly providers: ProvidersService,
   ) {}
 
+  // detail=full is only requested by the provider My schedule screen.
   @Get("bootstrap")
+  @RequireModule("my_schedule", { whenQuery: { name: "detail", equals: "full" } })
   async bootstrap(
     @Query("detail") detail: "summary" | "full" | undefined,
     @Req() request: { requestId?: string },

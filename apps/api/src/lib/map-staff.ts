@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 
 import { mapProviderToClient } from "./map-provider";
+import { visibleStaffEmail } from "./staff-contact";
 
 type StaffWithRelations = Prisma.UserGetPayload<{
   include: {
@@ -21,7 +22,7 @@ export function mapStaffToClient(user: StaffWithRelations) {
     organizationId: user.organizationId ?? "",
     providerId: user.provider?.id ?? undefined,
     name: user.name,
-    email: user.email,
+    email: visibleStaffEmail(user.email),
     phone: user.phone ?? undefined,
     role: user.role,
     staffLabel: user.staffLabel ?? user.role,

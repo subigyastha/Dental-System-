@@ -354,7 +354,7 @@ export function PatientFormModal({
 
         {isCreateMode ? (
           <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] p-4">
-            <div className="text-xs uppercase tracking-[0.08em] text-[var(--text-muted)]">
+            <div className="text-xs text-[var(--text-muted)]">
               Possible existing patients
             </div>
             <div className="mt-3">
@@ -390,7 +390,7 @@ export function PatientFormModal({
                                 .join(" · ")}
                             </div>
                           </div>
-                          <span className="rounded-full bg-white/80 px-2 py-1 text-[10px] font-semibold text-[var(--foreground)]">
+                          <span className="rounded-full bg-white/80 px-2 py-1 text-xs font-semibold text-[var(--foreground)]">
                             {label}
                           </span>
                         </div>

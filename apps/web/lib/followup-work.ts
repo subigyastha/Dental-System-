@@ -40,3 +40,16 @@ export function buildFollowupResponse(draft: FollowupDraft, requestId: string, e
   }
   return { response: draft.response, note: draft.note.trim(), requestId, expectedUpdatedAtIso, ...(nextContactAtIso ? { nextContactAtIso } : {}), ...(nextRecallAtIso ? { nextRecallAtIso } : {}) };
 }
+
+/** A follow-up with a set time (not a whole-day one). Legacy rows without the flag count as timed unless due at 00:00. */
+export function isTimedFollowup(item: { dueAtIso: string; dateOnly?: boolean | null }) {
+  return item.dateOnly === false || (item.dateOnly == null && clinicDateTime(new Date(item.dueAtIso)).time !== "00:00");
+}
+
+/** Today list (plan 60 §3b R17): timed items first in time order, then whole-day items; stable otherwise. */
+export function orderTodayFollowups<T extends { dueAtIso: string; dateOnly?: boolean | null }>(items: T[]): T[] {
+  return items
+    .map((item, index) => ({ item, index, timed: isTimedFollowup(item) }))
+    .sort((a, b) => (a.timed === b.timed ? (a.timed ? Date.parse(a.item.dueAtIso) - Date.parse(b.item.dueAtIso) : 0) || a.index - b.index : a.timed ? -1 : 1))
+    .map(({ item }) => item);
+}

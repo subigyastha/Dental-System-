@@ -2,10 +2,10 @@
 
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import Link from "next/link";
-import { getPrimaryAppointmentAction } from "@/lib/appointment-workflow";
 import { scheduleLoadErrorMessage } from "@/lib/schedule-day";
-import { buildDayTimeline, replacementCancellationNote, groupScheduleSlots, type ScheduleDisplayGroup } from "@/lib/schedule-display";
+import { buildDayTimeline, replacementCancellationNote, groupScheduleSlots, type ScheduleDisplayGroup, type ScheduleSlot } from "@/lib/schedule-display";
+import { appointmentStatusLabel } from "@/lib/appointment-workflow";
+import { OPEN_APPOINTMENT_EVENT, takeOpenAppointment } from "@/lib/open-appointment";
 import {
   CalendarPlus2,
   Check,
@@ -13,9 +13,6 @@ import {
   ChevronRight,
   Eye,
   Filter,
-  PencilLine,
-  Search,
-  Trash2,
 } from "lucide-react";
 
 import {
@@ -24,12 +21,12 @@ import {
   DualDateDisplay,
 } from "@/components/calendar-ui";
 import { KoiSectionLoader } from "@/components/koi-loader";
-import { Button, Panel, PriorityTag, StatusPill } from "@/components/ui";
+import { Button, Panel, StatusPill } from "@/components/ui";
 import { AppointmentBookingModal } from "@/components/workspace/appointment-booking-modal";
+import { AppointmentDetailDrawer } from "@/components/workspace/appointment-detail-drawer";
 import { useWorkspaceApp } from "@/components/workspace/app-state";
 import {
   EmptyState,
-  Modal,
   PageHeader,
   inputClassName,
 } from "@/components/workspace/elements";
@@ -39,8 +36,6 @@ import {
 } from "@/components/workspace/mobile-workspace-nav";
 import { useSecureSignOut } from "@/components/workspace/secure-sign-out";
 import { useQuickBook } from "@/components/workspace/quick-book-provider";
-import { FollowupClientSuggestions } from "./followup-client-suggestions";
-import { VisitPaymentButton } from "./finance/visit-payment";
 import {
   buildAppointmentView,
   formatClockRange,
@@ -115,6 +110,16 @@ const crossProviderBookingRoles = new Set([
   "Scheduler",
 ]);
 
+/** A day picked in Month is the chosen date, so Day and Week open on it (study §2). */
+export function selectMonthDay(
+  dateKey: string,
+  setDayDetailsDate: (dateKey: string) => void,
+  setSelectedDate: (dateKey: string) => void,
+) {
+  setDayDetailsDate(dateKey);
+  setSelectedDate(dateKey);
+}
+
 export function resolveAppointmentOverlay(
   hasEditor: boolean,
   hasDetails: boolean,
@@ -181,10 +186,23 @@ export function ReservationsPage({
   } | null>(null);
   const [selectedAppointment, setSelectedAppointment] = useState<Appointment | null>(null);
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+  const [backgroundNotice, setBackgroundNotice] = useState<string | null>(null);
   const appointmentOverlay = resolveAppointmentOverlay(
     Boolean(bookingState),
     Boolean(selectedAppointment),
   );
+
+  // "Adjust" on a heads-up toast (doc 62 §4) opens that visit's details here once it is loaded.
+  useEffect(() => {
+    const take = () => {
+      const id = takeOpenAppointment((candidate) => rangeAppointments.some((item) => item.id === candidate));
+      const found = id ? rangeAppointments.find((item) => item.id === id) : undefined;
+      if (found) { setBookingState(null); setSelectedAppointment(found); }
+    };
+    take();
+    window.addEventListener(OPEN_APPOINTMENT_EVENT, take);
+    return () => window.removeEventListener(OPEN_APPOINTMENT_EVENT, take);
+  }, [rangeAppointments]);
 
   const activeDate = calendarView === "month" ? selectedDayDetailsDate : selectedDate;
   const sessionRoles = sessionUser?.effectiveRoles?.length
@@ -584,22 +602,8 @@ export function ReservationsPage({
           ) : undefined}
         />
 
-        <div className="mt-5 rounded-[28px] border border-[var(--border)] bg-[color:rgba(237,247,245,0.75)] p-4 shadow-[0_20px_60px_rgba(15,55,52,0.08)]">
-          <div className="flex flex-wrap items-center gap-4">
-            <label className="relative min-w-[320px] flex-1">
-              <Search className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" size={18} />
-              <input
-                className="h-12 w-full rounded-full border border-[var(--border)] bg-white pl-11 pr-4 text-sm text-[var(--foreground)] outline-none transition focus:border-[var(--accent)]"
-                placeholder="Quick search appointments or Clients..."
-                type="search"
-              />
-            </label>
-            <div className="rounded-full border border-[var(--border)] bg-white px-4 py-2 text-sm text-[var(--text-muted)]">
-              {visibleProviders.length} provider{visibleProviders.length === 1 ? "" : "s"} visible
-            </div>
-          </div>
-
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-4 rounded-[24px] border border-[var(--border)] bg-white px-5 py-4">
+        <div className="mt-5">
+          <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[var(--border)] bg-white px-4 py-3">
             <div className="flex flex-wrap items-center gap-3">
               <DualCalendarDatePicker
                 toolbar
@@ -642,7 +646,7 @@ export function ReservationsPage({
           </div>
         </div>
 
-        <div className="mt-5 grid gap-5 xl:grid-cols-[minmax(0,1.9fr)_320px]">
+        <div className={"mt-5 grid gap-5 " + (calendarView === "day" ? "2xl:grid-cols-[minmax(0,1fr)_320px]" : "xl:grid-cols-[minmax(0,1.9fr)_320px]")}>
           <div className="min-w-0 space-y-5">
             {calendarView === "day" ? (
               <DayGridPanel
@@ -682,7 +686,7 @@ export function ReservationsPage({
                 onChangeMonth={(months) =>
                   setMonthAnchorDate(shiftCalendarPage(monthAnchorDate, calendarMode, months))
                 }
-                onDaySelect={setSelectedDayDetailsDate}
+                onDaySelect={(dateKey) => selectMonthDay(dateKey, setSelectedDayDetailsDate, setSelectedDate)}
                 onOpenDay={(dateKey) => {
                   setSelectedDayDetailsDate(dateKey);
                   setSelectedDate(dateKey);
@@ -795,13 +799,20 @@ export function ReservationsPage({
           onClose={() => setBookingState(null)}
         />
       ) : appointmentOverlay === "details" && selectedAppointment ? (
-        <AppointmentDetailModal
+        <AppointmentDetailDrawer
+          key={selectedAppointment.id}
           appointment={buildAppointmentView(
             selectedAppointment,
             data.customers,
             data.providers,
             data.services,
           )}
+          onBackgroundError={setBackgroundNotice}
+          onBookNext={canQuickBook ? () => {
+            const visit = selectedAppointment;
+            setSelectedAppointment(null);
+            openQuickBook({ locationId: data.locations[0]?.id, refs: { customerId: visit.customerId, providerId: visit.providerId } });
+          } : undefined}
           onClose={() => setSelectedAppointment(null)}
           onDelete={async () => {
             await deleteAppointment(selectedAppointment.id);
@@ -823,11 +834,18 @@ export function ReservationsPage({
             })
           }
           onStatusChange={async (status, reason) => {
-            await updateAppointmentStatus(selectedAppointment.id, status, reason);
-            if (status === "Completed") setSelectedAppointment({ ...selectedAppointment, status: "Completed" });
-            else setSelectedAppointment(null);
+            const id = selectedAppointment.id;
+            await updateAppointmentStatus(id, status, reason);
+            // The drawer decides when to close; a send that lands after close must not reopen it.
+            setSelectedAppointment((current) => current?.id === id ? { ...current, status } : current);
           }}
         />
+      ) : null}
+      {backgroundNotice ? (
+        <div role="alert" className="fixed inset-x-4 bottom-20 z-[80] flex items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950 shadow-lg sm:inset-x-auto sm:right-6 sm:w-[420px]">
+          <span>{backgroundNotice}</span>
+          <Button variant="ghost" onClick={() => setBackgroundNotice(null)}>Dismiss</Button>
+        </div>
       ) : null}
     </div>
   );
@@ -1002,7 +1020,7 @@ export function MobileReservationsView({
                   aria-pressed={selectedProviderId === "all"}
                   className={`shrink-0 rounded-full px-4 py-2 text-sm font-medium ${
                     selectedProviderId === "all"
-                      ? "bg-[var(--accent)] text-white"
+                      ? "bg-[var(--accent-soft)] text-[var(--selected-text)] font-semibold"
                       : "bg-[var(--surface-muted)] text-[var(--text-muted)]"
                   }`}
                   onClick={() => setSelectedProviderId("all")}
@@ -1015,7 +1033,7 @@ export function MobileReservationsView({
                     aria-pressed={selectedProviderId === provider.id}
                     className={`shrink-0 rounded-full px-4 py-2 text-sm font-medium ${
                       selectedProviderId === provider.id
-                        ? "bg-[var(--accent)] text-white"
+                        ? "bg-[var(--accent-soft)] text-[var(--selected-text)] font-semibold"
                         : "bg-[var(--surface-muted)] text-[var(--text-muted)]"
                     }`}
                     key={provider.id}
@@ -1074,7 +1092,7 @@ export function MobileReservationsView({
             calendarMode={calendarMode}
             grid={monthGrid}
             onChangeMonth={onChangeMonth}
-            onDaySelect={(dateKey) => { onSelectDayDetailsDate(dateKey); onSelectDate(dateKey); }}
+            onDaySelect={(dateKey) => selectMonthDay(dateKey, onSelectDayDetailsDate, onSelectDate)}
             onOpenDay={(dateKey) => { onSelectDayDetailsDate(dateKey); onSelectDate(dateKey); onChangeView("day"); }}
             selectedDate={selectedDayDetailsDate}
             summaries={monthSummaries}
@@ -1138,7 +1156,7 @@ function ViewToggle({
           aria-pressed={current === view}
           className={`min-h-11 flex-1 rounded-xl px-4 py-2 text-sm font-medium transition ${
             current === view
-              ? "bg-white text-[var(--foreground)] shadow-sm"
+              ? "bg-[var(--accent-soft)] text-[var(--selected-text)] font-semibold shadow-sm"
               : "text-[var(--text-muted)]"
           }`}
           key={view}
@@ -1165,7 +1183,7 @@ function DateShortcutButton({
     <button
       className={`rounded-md border px-3 py-1.5 text-sm transition ${
         active
-          ? "border-[var(--accent)] bg-white text-[var(--foreground)]"
+          ? "border-[var(--selected-border)] bg-[var(--accent-soft)] text-[var(--selected-text)]"
           : "border-[var(--border)] bg-[var(--surface-muted)] text-[var(--text-muted)]"
       }`}
       onClick={onClick}
@@ -1200,7 +1218,7 @@ function ScheduleFiltersRail({
       {!visibleProviderScope ? (
         <Panel title="Filters">
           <div className="space-y-4 p-4">
-            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.14em] text-[var(--text-muted)]">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-muted)]">
               <Filter size={14} />
               Providers
             </div>
@@ -1263,7 +1281,7 @@ function ProviderFilterRow({
     <button
       className={`flex w-full items-center gap-3 rounded-xl border px-3 py-3 text-left transition ${
         active
-          ? "border-[var(--accent)] bg-[var(--surface-muted)]"
+          ? "border-[var(--selected-border)] bg-[var(--accent-soft)]"
           : "border-[var(--border)] bg-white hover:bg-[var(--surface-muted)]"
       }`}
       onClick={onClick}
@@ -1319,7 +1337,7 @@ function WeekInsightRail({
               <div className="mt-2 flex flex-wrap gap-1.5">
                 {(summary?.providers ?? []).slice(0, 4).map((provider) => (
                   <span
-                    className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium"
+                    className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[12px] font-medium"
                     key={`${dateKey}-${provider.providerId}`}
                     style={{ backgroundColor: `${provider.color}18`, color: provider.color }}
                   >
@@ -1394,7 +1412,7 @@ export function WeekPanel({
                     onClick={() => onOpenDay(dateKey)}
                     type="button"
                   >
-                    <div className="text-xs font-semibold uppercase tracking-[0.12em] text-[var(--text-muted)]">
+                    <div className="text-xs font-semibold text-[var(--text-muted)]">
                       {formatShortWeekday(dateKey)}
                     </div>
                     <div className="mt-1 text-2xl font-semibold text-[var(--foreground)]">
@@ -1406,7 +1424,7 @@ export function WeekPanel({
                     <div className="mt-3 flex flex-wrap gap-1.5">
                       {(summary?.providers ?? []).slice(0, 3).map((provider) => (
                         <span
-                          className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium"
+                          className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[12px] font-medium"
                           key={`${dateKey}-${provider.providerId}`}
                           style={{ backgroundColor: `${provider.color}16`, color: provider.color }}
                         >
@@ -1446,7 +1464,6 @@ export function WeekPanel({
                                 {appointment.provider?.name ?? "Provider"}
                               </span>
                               <StatusPill status={appointment.status} />
-                              {appointment.status === "Cancelled" ? <span className="text-xs text-red-700">{appointment.cancellationReason || "Reason not recorded"}</span> : null}
                             </div>
                           </button>
                         );
@@ -1516,13 +1533,10 @@ function DayGridPanel({
   scheduleGrid: ProviderDayScheduleGrid | null;
 }) {
   return (
-    <Panel title="Day view">
-      <div className="border-b border-[var(--border)] bg-[var(--surface-muted)] px-5 py-5">
+    <Panel className="overflow-clip!" title="Day view">
+      <div className="border-b border-[var(--border)] bg-[var(--surface-muted)] px-5 py-3">
         <div className="flex items-start justify-between gap-4">
           <div><div className="mb-1 text-sm font-semibold">{formatShortWeekday(dateKey)}</div><AppointmentDateHeader adDateKey={dateKey} mode={calendarMode} /></div>
-          <div className="rounded-full border border-[var(--border)] bg-white px-3 py-1.5 text-xs font-medium text-[var(--text-muted)]">
-            Provider-based Client board
-          </div>
         </div>
       </div>
       {isLoading ? (
@@ -1663,13 +1677,13 @@ export function MonthPanel({
                     onClick={() => onDaySelect(cell.adDateKey)}
                     type="button"
                   >
-                    <span className="absolute right-1 top-1 text-[10px] text-[var(--text-muted)] sm:right-3 sm:top-2 sm:text-xs">
+                    <span className="absolute right-1 top-1 text-[12px] text-[var(--text-muted)] sm:right-3 sm:top-2 sm:text-xs">
                       {calendarMode === "BS"
                         ? cell.dual.adDay
                         : cell.dual.bsDay}
                     </span>
                     <span
-                      className={`inline-flex size-8 items-center justify-center rounded-full text-xl font-semibold tabular-nums sm:size-10 sm:text-2xl ${current ? "bg-[var(--accent)] text-white" : !cell.inCurrentMonth ? "text-slate-400" : index % 7 === 0 || index % 7 === 6 ? "text-red-700" : "text-[var(--foreground)]"}`}
+                      className={`inline-flex size-8 items-center justify-center rounded-full text-xl font-semibold tabular-nums sm:size-10 sm:text-2xl ${current ? "bg-[var(--accent-soft)] text-[var(--selected-text)] font-semibold" : !cell.inCurrentMonth ? "text-slate-400" : index % 7 === 0 || index % 7 === 6 ? "text-red-700" : "text-[var(--foreground)]"}`}
                     >
                       {calendarMode === "BS"
                         ? cell.dual.bsDay
@@ -1688,7 +1702,7 @@ export function MonthPanel({
                         ))}
                     </span>
                     {count > 0 ? (
-                      <span className="mt-1 block text-[10px] font-medium text-[var(--text-muted)] sm:text-xs">
+                      <span className="mt-1 block text-[12px] font-medium text-[var(--text-muted)] sm:text-xs">
                         <span className="sm:hidden">{count}</span>
                         <span className="hidden sm:inline">
                           {count} appt{count === 1 ? "" : "s"}
@@ -1718,7 +1732,7 @@ export function MonthPanel({
             adDateKey={selectedDate}
             mode={calendarMode}
             primaryClassName="text-xs font-semibold"
-            secondaryClassName="text-[11px]"
+            secondaryClassName="text-[12px]"
           />
         </div>
         <button
@@ -1840,7 +1854,6 @@ function DayListPanel({
                 </div>
               </div>
               <StatusPill status={appointment.status} />
-                              {appointment.status === "Cancelled" ? <span className="text-xs text-red-700">{appointment.cancellationReason || "Reason not recorded"}</span> : null}
             </button>
           ))
         ) : (
@@ -1864,6 +1877,9 @@ type DayScheduleProps = {
   scheduleGrid: ProviderDayScheduleGrid;
 };
 
+/** Fixed row height so cards sit at their exact minutes (doc 62 §4). */
+const SCHEDULE_ROW_REM = 5;
+
 export const ScheduleGridTable = memo(function ScheduleGridTable({
   appointmentById,
   lockedProviderId,
@@ -1871,17 +1887,18 @@ export const ScheduleGridTable = memo(function ScheduleGridTable({
   onOpenBooking,
   scheduleGrid,
 }: DayScheduleProps) {
-  const slotStarts = useMemo(
-    () =>
-      Array.from(
-        new Set(
-          scheduleGrid.providers.flatMap((provider) =>
-            provider.slots.map((slot) => slot.startTime),
-          ),
+  const slotStarts = useMemo(() => {
+    const grid = Array.from(
+      new Set(
+        scheduleGrid.providers.flatMap((provider) =>
+          provider.slots.map((slot) => slot.startTime),
         ),
-      ).sort((a, b) => Date.parse(a) - Date.parse(b)),
-    [scheduleGrid.providers],
-  );
+      ),
+    ).sort((a, b) => Date.parse(a) - Date.parse(b));
+    // Cards sit at exact minutes, so off-grid starts (a 10:20 visit) need no row of their own.
+    // Visits booked outside hours get extra 15-minute rows so they stay visible.
+    return extendRowsForVisits(alignRowsToGrid(grid), [...appointmentById.values()], scheduleGrid.providers.map((provider) => provider.providerId), scheduleGrid.date);
+  }, [appointmentById, scheduleGrid.date, scheduleGrid.providers]);
   const layouts = useMemo(() => {
     return scheduleGrid.providers.map((provider) => {
       const timeline = buildDayTimeline(
@@ -1897,29 +1914,45 @@ export const ScheduleGridTable = memo(function ScheduleGridTable({
       column: 2 + layouts.slice(0, index).reduce((count, previous) => count + previous.laneCount + 1, 0),
     }));
   }, [scheduleGrid.providers, scheduleGrid.date, appointmentById, slotStarts]);
+  // When every doctor fits the panel width, let the page scroll (one scroll, header sticks under the top bar).
+  // Many doctors or many overlapping lanes still get their own scroll box.
+  const minGridWidth = 64 + layouts.reduce((total, layout) => total + layout.laneCount * 150 + 36, 0);
+  const frameRef = useRef<HTMLDivElement>(null);
+  const [frameWidth, setFrameWidth] = useState(0);
+  useEffect(() => {
+    const frame = frameRef.current;
+    if (!frame || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => setFrameWidth(Math.floor(entry.contentRect.width)));
+    observer.observe(frame);
+    return () => observer.disconnect();
+  }, []);
+  const fitsWidth = frameWidth > 0 && minGridWidth <= frameWidth;
+  const headerTop = fitsWidth ? "top-[calc(var(--workspace-header-height,69px)+env(safe-area-inset-top))]" : "top-0";
   return (
     <div
-      className="max-h-[70vh] overflow-auto bg-white [scrollbar-gutter:stable]"
+      className={fitsWidth ? "bg-white" : "max-h-[70vh] overflow-auto bg-white [scrollbar-gutter:stable]"}
       data-testid="day-scroll-container"
+      ref={frameRef}
     >
       <div
-        className="grid min-w-[600px]"
+        className="grid"
         style={{
-          gridTemplateColumns: `80px ${layouts.map((layout) => `repeat(${layout.laneCount}, minmax(220px, 1fr)) 44px`).join(" ")}`,
+          gridTemplateColumns: `64px ${layouts.map((layout) => `repeat(${layout.laneCount}, minmax(150px, 1fr)) 36px`).join(" ")}`,
+          // Rows keep a minimum height and grow to fit their cards, so nothing is clipped (R6).
           gridTemplateRows: slotStarts.length
-            ? `auto repeat(${slotStarts.length}, 80px)`
+            ? `auto repeat(${slotStarts.length}, ${SCHEDULE_ROW_REM}rem)`
             : "auto",
         }}
       >
         <div
-          className="sticky left-0 top-0 z-30 border-b border-r border-[var(--border)] bg-[var(--surface-muted)] px-3 py-3 text-xs font-semibold text-[var(--text-muted)]"
+          className={`sticky left-0 ${headerTop} z-[15] border-b border-r border-[var(--border)] bg-[var(--surface-muted)] px-3 py-3 text-xs font-semibold text-[var(--text-muted)]`}
           style={{ gridColumn: 1, gridRow: 1 }}
         >
           Time
         </div>
         {layouts.map((layout) => (
           <div
-            className="sticky top-0 z-20 border-b border-r border-[var(--border)] bg-[var(--surface-muted)] px-4 py-3"
+            className={`sticky ${headerTop} z-[14] border-b border-r border-[var(--border)] bg-[var(--surface-muted)] px-4 py-3`}
             key={layout.provider.providerId}
             style={{
               gridColumn: `${layout.column} / span ${layout.laneCount + 1}`,
@@ -1936,7 +1969,7 @@ export const ScheduleGridTable = memo(function ScheduleGridTable({
               </span>
             </div>
             <div className="mt-1 text-xs text-[var(--text-muted)]">
-              {layout.provider.specialty} · + books available time
+              {layout.provider.specialty}
             </div>
           </div>
         ))}
@@ -1957,10 +1990,10 @@ export const ScheduleGridTable = memo(function ScheduleGridTable({
             // Missing provider rows fail closed. History never changes this capacity state.
             const slot = slots.get(startTime);
             const hasRecord = layout.records.some(record => record.group.startRow <= row && record.group.startRow + record.group.rowSpan > row);
+            // Staff may book any time (overlaps and outside hours are shown, never blocked).
             const canBook =
-              slot?.state === "AVAILABLE" &&
-              (!lockedProviderId ||
-                lockedProviderId === layout.provider.providerId);
+              !lockedProviderId ||
+              lockedProviderId === layout.provider.providerId;
             const label =
               slot?.state === "BOOKED"
                 ? "Occupied"
@@ -1971,20 +2004,20 @@ export const ScheduleGridTable = memo(function ScheduleGridTable({
                   : slot?.state === "BLOCKED"
                     ? "Blocked"
                     : "Unavailable";
-            const book = () =>
+            const book = (event?: React.MouseEvent<HTMLElement>) =>
               onOpenBooking(
                 layout.provider.providerId,
                 scheduleGrid.date,
                 undefined,
-                startTime,
+                event ? tappedMinuteIso(event, startTime, slotStarts[row + 1]) : startTime,
               );
             return (
               <React.Fragment
                 key={`${layout.provider.providerId}-${startTime}`}
               >
                 <button
-                  aria-label={`${label}, ${layout.provider.providerName}, ${formatClockLabel(startTime)}`}
-                  className="min-w-0 border-b border-r border-[var(--border)] bg-[var(--surface-muted)] px-3 text-left text-xs text-[var(--text-muted)] enabled:hover:bg-white"
+                  aria-label={`${canBook ? "Book here" : label}, ${layout.provider.providerName}, ${formatClockLabel(startTime)}`}
+                  className={`min-w-0 border-b border-r border-[var(--border)] px-3 text-left text-xs text-[var(--text-muted)] enabled:hover:bg-[var(--accent-soft)] ${slot?.state === "AVAILABLE" || slot?.state === "BOOKED" ? "bg-white" : "bg-[var(--surface-muted)]"}`}
                   disabled={!canBook}
                   onClick={book}
                   style={{
@@ -1993,18 +2026,18 @@ export const ScheduleGridTable = memo(function ScheduleGridTable({
                   }}
                   type="button"
                 >
-                  {slot?.state === "BOOKED" || hasRecord ? "" : label}
+                  {slot?.state === "BOOKED" || hasRecord ? "" : slot?.state === "AVAILABLE" ? "" : label}
                 </button>
                 <button
                   aria-label={`Book ${layout.provider.providerName} at ${formatClockLabel(startTime)} on ${scheduleGrid.date}`}
                   className="border-b border-r border-[var(--border)] text-lg text-[var(--accent)] enabled:bg-white enabled:hover:bg-[var(--surface-muted)] disabled:text-slate-300"
                   disabled={!canBook}
-                  onClick={book}
+                  onClick={() => book()}
                   style={{
                     gridColumn: layout.column + layout.laneCount,
                     gridRow: row + 2,
                   }}
-                  title={canBook ? "Book this available time" : label}
+                  title={canBook ? "Book at this time" : label}
                   type="button"
                 >
                   {canBook ? "+" : "·"}
@@ -2031,6 +2064,9 @@ export const ScheduleGridTable = memo(function ScheduleGridTable({
               appointmentById={appointmentById}
               column={record.column}
               group={record.group}
+              height={record.height}
+              overlap={record.overlap}
+              top={record.top}
               key={`${record.provider.providerId}-${record.group.slot.appointmentId}-${record.group.startRow}`}
               lockedProviderId={lockedProviderId}
               onBookedSlotClick={onBookedSlotClick}
@@ -2053,10 +2089,16 @@ const ScheduleGridCell = memo(function ScheduleGridCell({
   onOpenBooking,
   provider,
   scheduleGrid,
+  height = 1,
+  overlap,
+  top = 0,
 }: DayScheduleProps & {
   column: number;
   group: ScheduleDisplayGroup;
+  height?: number;
+  overlap?: "overlap" | "cleanup";
   provider: ProviderDayScheduleGrid["providers"][number];
+  top?: number;
 }) {
   const { slot, rowSpan, startRow } = group;
   const appointment = slot.appointmentId
@@ -2088,8 +2130,10 @@ const ScheduleGridCell = memo(function ScheduleGridCell({
     "Booked";
   const range = `${formatClockLabel(slot.startTime)}–${formatClockLabel(slot.endTime)}`;
   const urgent = appointment?.priority === "Urgent";
+  const statusText = appointmentStatusLabel(status);
+  const overlapText = overlap === "overlap" ? ", Overlap" : overlap === "cleanup" ? ", cleanup overlap" : "";
   const label = booked
-    ? `${name}, ${procedure}, ${range}, ${status}${history ? ", history record" : ""}${urgent ? ", Urgent" : ""}${appointment?.cancellationReason ? `, ${appointment.cancellationReason}` : ""}${cancellationNote ? `, ${cancellationNote}` : ""}`
+    ? `${name}, ${procedure}, ${range}, ${statusText}${overlapText}${history ? ", history record" : ""}${urgent ? ", Urgent" : ""}${appointment?.cancellationReason ? `, ${appointment.cancellationReason}` : ""}${cancellationNote ? `, ${cancellationNote}` : ""}`
     : (cancelledSlotNote(slot) ??
       (slot.state === "AVAILABLE"
         ? "Open slot"
@@ -2099,7 +2143,7 @@ const ScheduleGridCell = memo(function ScheduleGridCell({
   return (
     <button
       aria-label={label}
-      className={`relative z-[1] min-h-0 min-w-0 overflow-hidden px-3 ${rowSpan === 1 ? "py-1" : "py-2"} text-left transition ${booked ? "m-1 flex flex-col justify-start rounded-lg border border-[var(--border)] hover:brightness-95" : "border-b border-r border-[var(--border)] hover:bg-[var(--surface-muted)]"}`}
+      className={`relative z-[1] min-w-0 overflow-hidden px-2 ${height < 0.6 ? "py-0" : "py-1"} text-left transition ${booked ? "mx-0.5 flex flex-col justify-start self-start rounded-md border border-[var(--border)] hover:brightness-95" : "border-b border-r border-[var(--border)] hover:bg-[var(--surface-muted)]"}`}
       data-appointment-id={booked ? slot.appointmentId : undefined}
       data-history={history || undefined}
       disabled={!action}
@@ -2118,6 +2162,7 @@ const ScheduleGridCell = memo(function ScheduleGridCell({
       style={{
         gridColumn: column,
         gridRow: `${startRow + 2} / span ${rowSpan}`,
+        ...(booked ? { marginTop: `calc(${SCHEDULE_ROW_REM}rem * ${top.toFixed(4)})`, height: `max(1.6rem, calc(${SCHEDULE_ROW_REM}rem * ${height.toFixed(4)} - 2px))` } : {}),
         backgroundColor: booked
           ? "white"
           : slot.cancelledSummary
@@ -2133,42 +2178,28 @@ const ScheduleGridCell = memo(function ScheduleGridCell({
     >
       {booked ? (
         <>
-          <span className="flex items-center gap-2 text-sm font-semibold text-[var(--foreground)]">
+          <span className="flex items-center gap-1.5 text-sm font-semibold leading-5 text-[var(--foreground)]">
             <span className="truncate">{name}</span>
-            {urgent && rowSpan === 1 ? (
-              <span className="shrink-0 text-[11px] text-red-600">Urgent</span>
-            ) : null}
+            {height < 0.9 ? <span className="shrink-0 text-[12px] font-medium tabular-nums text-[var(--text-muted)]">{formatClockLabel(slot.startTime)}</span> : null}
+            {overlap ? <OverlapMark kind={overlap} /> : null}
+            {urgent ? <span className="shrink-0 text-[12px] text-red-600">Urgent</span> : null}
           </span>
-          {rowSpan > 1 ? (
-            <span className="mt-1 block truncate text-xs text-[var(--text-muted)]">
-              {procedure}
+          {height >= 0.9 ? (
+            <span className="block truncate text-[12px] font-medium tabular-nums text-[var(--text-muted)]">
+              {range} · {statusText}
             </span>
           ) : null}
-          <span className="mt-1 block text-[11px] font-medium tabular-nums text-[var(--text-muted)]">
-            {range}
-            {rowSpan === 1 ? ` · ${status}` : ""}
-          </span>
-          {rowSpan > 1 ? (
-            <span
-              className="mt-2 flex items-center justify-between gap-2 text-[11px] font-medium"
-              style={{ color }}
-            >
-              {status}
-              {urgent ? (
-                <span className="rounded-full bg-red-50 px-2 text-red-600">
-                  Urgent
-                </span>
-              ) : null}
-            </span>
+          {height >= 1.4 ? (
+            <span className="block truncate text-xs text-[var(--text-muted)]">{procedure}</span>
           ) : null}
           {appointment?.status === "Cancelled" ? (
-            <span className="mt-0.5 line-clamp-2 text-[11px] text-red-700">
+            <span className="mt-0.5 block break-words text-[12px] text-red-700">
               {appointment.cancellationReason || "Reason not recorded"}
             </span>
           ) : null}
           {cancellationNote ? (
             <span
-              className="mt-0.5 line-clamp-2 text-[11px] text-red-700"
+              className="mt-0.5 block break-words text-[12px] text-red-700"
               title={cancellationNote}
             >
               {cancellationNote}
@@ -2185,7 +2216,7 @@ const ScheduleGridCell = memo(function ScheduleGridCell({
               ? "Blocked"
               : "Unavailable"}
           {slot.cancelledSummary ? (
-            <span className="mt-1 block line-clamp-2 text-[11px] text-red-700">
+            <span className="mt-1 block break-words text-[12px] text-red-700">
               {cancelledSlotNote(slot)}
             </span>
           ) : null}
@@ -2194,6 +2225,62 @@ const ScheduleGridCell = memo(function ScheduleGridCell({
     </button>
   );
 });
+
+function OverlapMark({ kind }: { kind: "overlap" | "cleanup" }) {
+  return kind === "overlap"
+    ? <span className="shrink-0 rounded bg-orange-100 px-1 text-[11px] font-semibold text-orange-800">Overlap</span>
+    : <span className="shrink-0 rounded bg-orange-50 px-1 text-[11px] font-medium text-orange-700">Cleanup</span>;
+}
+
+/** Clinic-time ISO for where a free spot in a row was tapped, snapped to 5 minutes. */
+function tappedMinuteIso(event: React.MouseEvent<HTMLElement>, rowStart: string, nextRowStart?: string) {
+  const rect = event.currentTarget.getBoundingClientRect();
+  const fraction = rect.height > 0 ? Math.min(0.999, Math.max(0, (event.clientY - rect.top) / rect.height)) : 0;
+  const start = Date.parse(rowStart);
+  const end = nextRowStart ? Date.parse(nextRowStart) : start + 15 * 60_000;
+  const minutes = Math.floor(((end - start) / 60_000) * fraction / 5) * 5;
+  return new Date(start + minutes * 60_000).toISOString();
+}
+
+/**
+ * Keeps only rows on the grid's own step. The API adds a row for each off-grid visit start
+ * (10:20 on a 15-minute grid); with exact-minute cards that row only adds a stray line.
+ */
+export function alignRowsToGrid(rows: string[]) {
+  if (rows.length < 3) return rows;
+  const times = rows.map((row) => Date.parse(row));
+  const mode = (values: number[]) => {
+    const counts = new Map<number, number>();
+    for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1);
+    return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]?.[0];
+  };
+  const step = mode(times.slice(1).map((time, index) => time - times[index]).filter((gap) => gap > 0));
+  if (!step) return rows;
+  const phase = mode(times.map((time) => ((time % step) + step) % step));
+  return rows.filter((_, index) => ((times[index] % step) + step) % step === phase);
+}
+
+/** Adds 15-minute rows before/after the grid for visits booked outside hours. */
+export function extendRowsForVisits(rows: string[], appointments: Appointment[], providerIds: string[], dateKey: string) {
+  if (!rows.length) return rows;
+  const providers = new Set(providerIds);
+  const step = 15 * 60_000;
+  let first = Date.parse(rows[0]);
+  let last = Date.parse(rows[rows.length - 1]) + step;
+  for (const item of appointments) {
+    if (!providers.has(item.providerId) || toDateKey(item.startsAtIso) !== dateKey || ["Rescheduled", "FollowUpRequired"].includes(item.status)) continue;
+    const start = Date.parse(item.startsAtIso);
+    const end = start + item.durationMinutes * 60_000;
+    if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
+    while (start < first) first -= step;
+    while (end > last) last += step;
+  }
+  const extra: string[] = [];
+  for (let time = first; time < Date.parse(rows[0]); time += step) extra.push(new Date(time).toISOString());
+  const after: string[] = [];
+  for (let time = Date.parse(rows[rows.length - 1]) + step; time < last; time += step) after.push(new Date(time).toISOString());
+  return extra.length || after.length ? [...extra, ...rows, ...after] : rows;
+}
 
 export function MobileDayScheduleList({
   appointmentById,
@@ -2226,10 +2313,17 @@ export function MobileDayScheduleList({
             provider.providerId,
             scheduleGrid.date,
           ).records.map((record) => record.group);
-          return [...records, ...capacity].map(({ slot }) => ({
-            provider,
-            slot,
-          }));
+          // Back-to-back free slots become one "free" row with time buttons.
+          const gaps: Array<{ provider: typeof provider; slot: ScheduleSlot; free: ScheduleSlot[] }> = [];
+          for (const { slot } of capacity) {
+            const last = gaps.at(-1);
+            if (last && Date.parse(last.free.at(-1)!.endTime) === Date.parse(slot.startTime)) last.free.push(slot);
+            else gaps.push({ provider, slot, free: [slot] });
+          }
+          return [
+            ...records.map(({ slot }) => ({ provider, slot, free: null as ScheduleSlot[] | null })),
+            ...gaps,
+          ];
         })
         .sort((left, right) => {
           const timeDifference =
@@ -2244,6 +2338,7 @@ export function MobileDayScheduleList({
         }),
     [scheduleGrid.providers, scheduleGrid.date, appointmentById],
   );
+  const [openGaps, setOpenGaps] = useState<Set<string>>(() => new Set());
 
   return (
     <div className="p-4">
@@ -2262,7 +2357,30 @@ export function MobileDayScheduleList({
         ))}
       </div>
       <div className="relative space-y-2 before:absolute before:bottom-4 before:left-[3.15rem] before:top-4 before:w-px before:bg-[var(--border)]">
-        {timeline.map(({ provider, slot }) => {
+        {timeline.map(({ provider, slot, free }) => {
+          if (free) {
+            const key = `${provider.providerId}-${slot.startTime}`;
+            const canBook = !lockedProviderId || lockedProviderId === provider.providerId;
+            const open = openGaps.has(key);
+            const shown = open ? free : free.slice(0, 8);
+            return (
+              <div className="relative grid grid-cols-[3.35rem_minmax(0,1fr)] gap-3" key={`free-${key}`}>
+                <time className="pt-3 text-xs font-semibold tabular-nums text-[var(--text-muted)]">{formatClockLabel(slot.startTime)}</time>
+                <span aria-hidden="true" className="absolute left-[2.86rem] top-4 size-2.5 rounded-full border-2 border-white" style={{ backgroundColor: provider.providerColor }} />
+                <div className="min-w-0 rounded-xl border border-dashed border-[var(--border)] bg-white px-3 py-2.5" style={{ boxShadow: `inset 3px 0 0 ${provider.providerColor}` }}>
+                  <p className="text-sm font-medium text-[var(--foreground)]">Free {formatClockLabel(slot.startTime)}–{formatClockLabel(free.at(-1)!.endTime)}</p>
+                  <p className="text-xs text-[var(--text-muted)]">{provider.providerName}{canBook ? "" : " · View only"}</p>
+                  {canBook ? <div className="mt-2 flex flex-wrap gap-1.5">
+                    {shown.map(item => <button key={item.startTime} type="button" aria-label={`Book ${provider.providerName} at ${formatClockLabel(item.startTime)}`}
+                      className="min-h-10 rounded-md border border-[var(--border)] px-2.5 text-sm tabular-nums hover:bg-[var(--color-hover)]"
+                      onClick={() => onOpenBooking(provider.providerId, scheduleGrid.date, undefined, item.startTime)}>{formatClockLabel(item.startTime)}</button>)}
+                    {free.length > 8 ? <button type="button" className="min-h-10 px-2 text-sm font-medium text-[var(--foreground)] underline underline-offset-2"
+                      onClick={() => setOpenGaps(current => { const next = new Set(current); if (open) next.delete(key); else next.add(key); return next; })}>{open ? "Less" : `+${free.length - 8} more`}</button> : null}
+                  </div> : null}
+                </div>
+              </div>
+            );
+          }
           const appointmentView = slot.appointmentId
             ? appointmentById.get(slot.appointmentId)
             : undefined;
@@ -2395,173 +2513,6 @@ export function MobileDayScheduleList({
           </div>
         ) : null}
       </div>
-    </div>
-  );
-}
-
-function AppointmentDetailModal({
-  appointment,
-  onClose,
-  onDelete,
-  onEdit,
-  onReschedule,
-  onStatusChange,
-}: {
-  appointment: ReturnType<typeof buildAppointmentView>;
-  onClose: () => void;
-  onDelete: () => Promise<void>;
-  onEdit: () => void;
-  onReschedule: () => void;
-  onStatusChange: (status: "Confirmed" | "CheckedIn" | "InProgress" | "Completed" | "Cancelled" | "NoShow", reason?: string) => Promise<void>;
-}) {
-  const [isDeleting, setIsDeleting] = useState(false);
-  const [isUpdating, setIsUpdating] = useState(false);
-  const [reasonAction, setReasonAction] = useState<"Cancelled" | "NoShow" | null>(null);
-  const [reason, setReason] = useState("");
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [archiveConfirmationOpen, setArchiveConfirmationOpen] = useState(false);
-  const nextAction = getPrimaryAppointmentAction(appointment.status);
-
-  async function runStatusChange(
-    status: "Confirmed" | "CheckedIn" | "InProgress" | "Completed" | "Cancelled" | "NoShow",
-    statusReason?: string,
-  ) {
-    setIsUpdating(true);
-    setActionError(null);
-    try {
-      await onStatusChange(status, statusReason);
-      setIsUpdating(false);
-    } catch (error) {
-      setActionError(error instanceof Error ? error.message : "The appointment could not be updated.");
-      setIsUpdating(false);
-    }
-  }
-
-  return (
-    <Modal
-      onClose={onClose}
-      subtitle="Review the visit, move it through the clinic workflow, or change its schedule."
-      title="Appointment details"
-    >
-      <div className="space-y-5">
-        <section className="rounded-xl border border-[var(--border)] bg-[var(--surface-muted)] p-4">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <div className="truncate text-lg font-semibold text-[var(--foreground)]">
-                <Link className="underline decoration-dotted underline-offset-4" href={`/clients/${encodeURIComponent(appointment.customerId)}`}>{appointment.customer?.name ?? "Unknown Client"}</Link>
-              </div>
-              <div className="mt-1 text-sm text-[var(--text-muted)]">
-                {appointment.procedureLabel}
-              </div>
-            </div>
-            <StatusPill status={appointment.status} />
-                              {appointment.status === "Cancelled" ? <span className="text-xs text-red-700">{appointment.cancellationReason || "Reason not recorded"}</span> : null}
-          </div>
-          <div className="mt-3 flex flex-wrap gap-2">
-            <PriorityTag priority={appointment.priority} />
-            <span className="rounded-full border border-[var(--border)] bg-white px-2.5 py-1 text-xs text-[var(--text-muted)]">
-              {appointment.communicationState}
-            </span>
-          </div>
-        </section>
-
-        <section className="grid gap-3 sm:grid-cols-2" aria-label="Appointment information">
-          <AppointmentDetailField label="Date and time">
-            {new Date(appointment.startsAtIso).toLocaleString("en-NP", {
-              dateStyle: "full",
-              timeStyle: "short",
-              timeZone: "Asia/Kathmandu",
-            })}
-          </AppointmentDetailField>
-          <AppointmentDetailField label="Provider">
-            {appointment.provider?.name ?? "Unassigned"}
-          </AppointmentDetailField>
-          <AppointmentDetailField label="Reserved time">
-            {formatClockRange(appointment.startsAtIso, appointment.durationMinutes, appointment.bufferMinutes)}
-          </AppointmentDetailField>
-          <AppointmentDetailField label="Duration">
-            {appointment.durationMinutes} minutes{appointment.bufferMinutes ? ` + ${appointment.bufferMinutes} minute buffer` : ""}
-          </AppointmentDetailField>
-        </section>
-
-        {appointment.status === "Cancelled" ? <p className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">Cancelled: {appointment.cancellationReason || "Reason not recorded"}</p> : null}
-        {appointment.notes ? (
-          <section className="rounded-xl border border-[var(--border)] p-4">
-            <h3 className="text-sm font-semibold text-[var(--foreground)]">Notes</h3>
-            <p className="mt-2 whitespace-pre-wrap text-sm text-[var(--text-muted)]">{appointment.notes}</p>
-          </section>
-        ) : null}
-
-        <section className="grid gap-3 border-t border-[var(--border)] pt-4 sm:grid-cols-[1fr_auto]">
-          {appointment.status === "Completed" ? <div className="space-y-3"><h3 className="text-sm font-semibold">Follow-up</h3><FollowupClientSuggestions appointmentId={appointment.id} /></div> : <p className="text-sm text-[var(--text-muted)]">Log or schedule a post-visit follow-up after completion.</p>}
-          <div className="flex items-start"><VisitPaymentButton appointmentId={appointment.id} clientId={appointment.customerId} clientName={appointment.customer?.name ?? "Client"} description={appointment.procedureLabel} /></div>
-        </section>
-
-        {nextAction ? (
-          <Button className="h-12 w-full" disabled={isUpdating} loading={isUpdating} loadingLabel="Updating appointment" onClick={() => void runStatusChange(nextAction.status)}>
-            {nextAction.label}
-          </Button>
-        ) : null}
-
-        <section>
-          <h3 className="mb-2 text-xs font-semibold uppercase tracking-[0.08em] text-[var(--text-muted)]">Schedule actions</h3>
-          <div className="grid grid-cols-2 gap-2">
-            <Button disabled={isUpdating} onClick={onEdit} variant="secondary"><PencilLine size={16} />Edit details</Button>
-            {["Scheduled", "Confirmed"].includes(appointment.status) ? <Button disabled={isUpdating} onClick={onReschedule} variant="secondary">Reschedule</Button> : null}
-            {["Scheduled", "Confirmed"].includes(appointment.status) ? <Button disabled={isUpdating} onClick={() => { setReasonAction("NoShow"); setReason(""); }} variant="ghost">Mark no-show</Button> : null}
-            {["Scheduled", "Confirmed"].includes(appointment.status) ? <Button disabled={isUpdating} onClick={() => { setReasonAction("Cancelled"); setReason(""); }} variant="ghost">Cancel appointment</Button> : null}
-          </div>
-        </section>
-
-        {reasonAction ? (
-          <section className="rounded-xl border border-amber-200 bg-amber-50 p-4">
-            <label className="block text-sm font-semibold text-amber-950">
-              {reasonAction === "Cancelled" ? "Cancellation reason" : "No-show reason"}
-              <textarea className="mt-2 min-h-24 w-full rounded-lg border border-amber-200 bg-white px-3 py-2 text-sm font-normal text-[var(--foreground)] outline-none focus:border-[var(--accent)]" onChange={(event) => setReason(event.target.value)} placeholder="Required for the audit history" value={reason} />
-            </label>
-            <div className="mt-3 flex justify-end gap-2">
-              <Button disabled={isUpdating} onClick={() => setReasonAction(null)} variant="ghost">Keep appointment</Button>
-              <Button disabled={!reason.trim() || isUpdating} loading={isUpdating} loadingLabel="Updating appointment" onClick={() => void runStatusChange(reasonAction, reason.trim())}>
-                Confirm {reasonAction === "Cancelled" ? "cancellation" : "no-show"}
-              </Button>
-            </div>
-          </section>
-        ) : null}
-
-        <section className="border-t border-[var(--border)] pt-4">
-          {!archiveConfirmationOpen ? (
-            <Button disabled={isUpdating} onClick={() => setArchiveConfirmationOpen(true)} variant="ghost"><Trash2 size={16} />Archive appointment</Button>
-          ) : (
-            <div className="rounded-xl border border-rose-200 bg-rose-50 p-4">
-              <p className="text-sm font-semibold text-rose-900">Archive this appointment?</p>
-              <p className="mt-1 text-xs text-rose-800">It leaves active scheduling views while its history remains governed.</p>
-              <div className="mt-3 flex justify-end gap-2">
-                <Button disabled={isDeleting} onClick={() => setArchiveConfirmationOpen(false)} variant="ghost">Keep appointment</Button>
-                <Button disabled={isDeleting} loading={isDeleting} loadingLabel="Archiving appointment" onClick={async () => {
-                  setIsDeleting(true);
-                  setActionError(null);
-                  try {
-                    await onDelete();
-                  } catch (error) {
-                    setActionError(error instanceof Error ? error.message : "The appointment could not be archived.");
-                    setIsDeleting(false);
-                  }
-                }} variant="secondary">Archive</Button>
-              </div>
-            </div>
-          )}
-        </section>
-        {actionError ? <p className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700" role="alert">{actionError}</p> : null}
-      </div>
-    </Modal>
-  );
-}
-
-function AppointmentDetailField({ children, label }: { children: React.ReactNode; label: string }) {
-  return (
-    <div className="rounded-xl border border-[var(--border)] bg-white p-3">
-      <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--text-muted)]">{label}</div>
-      <div className="mt-1 text-sm font-medium text-[var(--foreground)]">{children}</div>
     </div>
   );
 }

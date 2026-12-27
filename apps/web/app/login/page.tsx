@@ -66,7 +66,7 @@ export default function LoginPage() {
           <div className="max-w-sm">
             <div className="flex items-center gap-3">
               <Image alt="Nepal Koi Tech" className="h-8 w-8" height={32} src="/just-icon.svg" width={32} />
-              <div className="text-sm font-semibold uppercase tracking-[0.08em] text-[var(--text-muted)]">
+              <div className="text-sm font-semibold text-[var(--text-muted)]">
                 Sign in
               </div>
             </div>

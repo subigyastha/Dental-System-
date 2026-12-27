@@ -163,7 +163,7 @@ export function CreateInvoiceDrawer({
               <label
                 className={`flex min-h-14 cursor-pointer items-center gap-3 rounded-md border p-3 ${
                   clientId === client.id
-                    ? "border-[var(--accent)] bg-[var(--accent-soft)]"
+                    ? "border-[var(--selected-border)] bg-[var(--accent-soft)]"
                     : "border-transparent hover:bg-[var(--surface-muted)]"
                 }`}
                 key={client.id}

@@ -5,7 +5,6 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import {
   DualCalendarDatePicker,
-  DualDateDisplay,
 } from "@/components/calendar-ui";
 import { Button } from "@/components/ui";
 import { useWorkspaceApp } from "@/components/workspace/app-state";
@@ -13,15 +12,19 @@ import { ClientMinimalIntakeFields } from "@/components/workspace/client-intake-
 import { Drawer } from "@/components/workspace/elements";
 import { useQuickBook } from "@/components/workspace/quick-book-provider";
 import {
-  createBookingSlotHold,
-  formatHoldCountdown,
-  isUncertainSlotHoldError,
-  loadRankedAvailability,
-  releaseBookingSlotHold,
-  remainingHoldSeconds,
-  type RankedAvailability,
-  type RankedBookingSlot,
-} from "@/lib/booking-availability";
+  bookButtonLabel,
+  checkStatusLine,
+  clinicDateKey,
+  clinicIso,
+  clinicMinutes,
+  clinicTime,
+  lengthLabel,
+  newOverlapsSince,
+  type BookingCheckRequest,
+  type BookingCheckSuggestion,
+} from "@/lib/booking-check";
+import { BookingCheckStatus, DayStrip, TimeRangeFields, useBookingCheck } from "@/components/workspace/booking-time-fields";
+import { requestOpenAppointment } from "@/lib/open-appointment";
 import { ApiRequestError } from "@/lib/api-client";
 import { dateKeyInTimeZone, NEPAL_TIME_ZONE } from "@/lib/calendar";
 import {
@@ -45,32 +48,49 @@ import {
   type NumberMatchResult,
 } from "@/lib/client-identity";
 import {
-  findSelectedBookingSlot,
   isValidBookingDuration,
-  isSameBookingTime,
   isSearchablePhone,
   isSameClientIntakeIdentity,
   maskPhone,
   needsMatchReview,
   resolveBookingConfirmationAttempt,
-  type GuidedBookingDraft,
   type GuidedBookingStep,
 } from "@/lib/guided-booking";
-import type { ProviderSlotResponse } from "@/lib/domain";
+import type { Appointment } from "@/lib/domain";
+import { BOOKING_LIMIT_DAYS, bookingDateLimits, isBeyondBookingLimit } from "@/lib/booking-window";
+import { apiFetchJson } from "@/lib/api-client";
+import { clinicDateTime } from "@/lib/followup-work";
+import { shortDateLabel } from "@/lib/followup-presets";
+import { bookedOutcome, closeOpenFollowup } from "@/lib/followup-close";
+import { staffFollowupDate } from "@/lib/staff-followup";
+import { chooseUpcomingNotice, type ClientUpcoming, type UpcomingNotice } from "@/lib/upcoming-booking";
+import { appointmentWhenLabel, findUpcomingAppointment } from "@/lib/appointment-change";
+import { pastConfirmMessage } from "@/lib/past-booking";
+import { PastBookingPanel } from "@/components/workspace/past-booking-panel";
 
 const inputClass =
   "h-11 w-full rounded-lg border border-[var(--border)] bg-white px-3 text-sm outline-none focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent-soft)]";
 const choiceClass =
   "min-h-12 rounded-lg border border-[var(--border)] bg-white px-3 py-2 text-left text-sm transition hover:border-[var(--accent)]";
 const selectedChoiceClass =
-  "border-[var(--accent)] bg-[var(--accent-soft)] ring-1 ring-[var(--accent)]";
+  "border-[var(--selected-border)] bg-[var(--accent-soft)] ring-1 ring-[var(--selected-border)]";
+
+/** "Move that one here": the client's same-day visit, and the time picked in this booking. */
+export type MoveExistingRequest = {
+  appointment: Appointment;
+  slotIso?: string;
+  providerId?: string;
+  date: string;
+};
 
 export function GuidedQuickBookFlow({
   onBack,
   defaultCustomerId,
+  onMoveExisting,
 }: {
   onBack?: () => void;
   defaultCustomerId?: string;
+  onMoveExisting?: (request: MoveExistingRequest) => void;
   [key: string]: unknown;
 }) {
   const app = useWorkspaceApp();
@@ -92,17 +112,19 @@ export function GuidedQuickBookFlow({
   const [contactMessage, setContactMessage] = useState<string | null>(null);
   const [contactPhoneChoices, setContactPhoneChoices] = useState<BookingContact | null>(null);
   const [importedContact, setImportedContact] = useState<{ name: string; phone: string } | null>(null);
-  const [slots, setSlots] = useState<ProviderSlotResponse | null>(null);
-  const [rankedAvailability, setRankedAvailability] =
-    useState<RankedAvailability | null>(null);
-  const [availabilityRefreshKey, setAvailabilityRefreshKey] = useState(0);
-  const [isLoadingSlots, setIsLoadingSlots] = useState(false);
-  const [isCreatingHold, setIsCreatingHold] = useState(false);
-  const [remainingSeconds, setRemainingSeconds] = useState(0);
-  const [holdAnnouncement, setHoldAnnouncement] = useState("");
-  const [slotError, setSlotError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  // Past booking (doc 61 Form 5): a start that has passed is logged after a confirm step.
+  const [pastConfirmed, setPastConfirmed] = useState(false);
+  const todayKey = dateKeyInTimeZone(NEPAL_TIME_ZONE);
+  // R16: what the client already has coming up, from the client follow-up list.
+  const [upcoming, setUpcoming] = useState<{ clientId: string; data: ClientUpcoming | null } | null>(null);
+  const [upcomingAck, setUpcomingAck] = useState("");
+  // 60-day limit: "Add a follow-up for that date instead".
+  const [limitFollowup, setLimitFollowup] = useState<{ state: "idle" | "saving" | "saved"; error: string | null }>({ state: "idle", error: null });
+  const limitRequestId = useRef("");
+  // R18: after a confirmed booking the client's open follow-up closes as "Booked for …".
+  const [followupClose, setFollowupClose] = useState<"idle" | "closing" | "closed" | "none" | "failed">("idle");
   const draftRef = useRef(draft);
   const intakeMatchRequestRef = useRef<{
     controller: AbortController;
@@ -110,14 +132,12 @@ export function GuidedQuickBookFlow({
   } | null>(null);
   const intakeMatchSequenceRef = useRef(0);
   const submitLockRef = useRef(false);
-  const holdLockRef = useRef(false);
   const holdRef = useRef(draft.hold);
   const pendingHoldRef = useRef(draft.pendingHold);
   const contactPickerRequestRef = useRef<object | null>(null);
   const stepRef = useRef(step);
   const confirmationAttemptRef = useRef(draft.confirmationAttempt);
   const preserveHoldRef = useRef(false);
-  const announcedHoldBandRef = useRef<string | null>(null);
   const fetchProviderSlotsForBookingRef = useRef(
     app.fetchProviderSlotsForBooking,
   );
@@ -162,11 +182,109 @@ export function GuidedQuickBookFlow({
   const procedureName = isCustomProcedure ? draft.customProcedureName?.trim() : selectedService?.name;
   const procedureValid = isCustomProcedure ? Boolean(procedureName && procedureName.length <= 120 && draft.durationMinutes !== undefined) : Boolean(draft.serviceId && selectedService);
   const durationValid = isValidBookingDuration(draft.durationMinutes);
-  const effectiveDuration = draft.durationMinutes ?? rankedAvailability?.durationMinutes ?? slots?.durationMinutes ?? (selectedService ? Math.ceil(selectedService.durationMinutes / 15) * 15 : undefined);
+  const effectiveDuration = draft.durationMinutes ?? (selectedService ? Math.max(5, Math.ceil(selectedService.durationMinutes / 5) * 5) : undefined);
+  // Time-based booking (doc 62 §3): Start/End on the chosen date; End = Start + length.
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const startIso = draft.selectedSlotIso && draft.date && clinicDateKey(draft.selectedSlotIso) === draft.date ? draft.selectedSlotIso : "";
+  const startMinutes = startIso ? clinicMinutes(startIso) : null;
+  const lengthMinutes = effectiveDuration ?? 30;
+  const endMinutes = startMinutes === null ? null : Math.min(1440, startMinutes + lengthMinutes);
+  const endIso = startMinutes === null || endMinutes === null ? "" : clinicIso(draft.date, endMinutes);
+  const startIsPast = Boolean(startIso && new Date(startIso).getTime() < nowMs);
+  const checkRequest: BookingCheckRequest | null =
+    (step === "details" || step === "ready") && selectedLocationId && draft.providerId && startIso && endIso && !startIsPast && !draft.confirmationResult
+      ? {
+          locationId: selectedLocationId,
+          providerId: draft.providerId,
+          startsAtIso: startIso,
+          endsAtIso: endIso,
+          clientId: draft.selectedClient?.id,
+          serviceId: isCustomProcedure ? undefined : draft.serviceId || undefined,
+          customProcedureName: isCustomProcedure ? draft.customProcedureName?.trim() || undefined : undefined,
+        }
+      : null;
+  const liveCheck = useBookingCheck(checkRequest);
+  const shownCheck = checkRequest ? liveCheck.check : null;
+  const providerNameById = (id: string) => bootstrap.providers.find((item) => item.id === id)?.name;
+
+  // A booking with no start yet gets one: the next 5-minute mark today, 09:00 on other days.
+  useEffect(() => {
+    if (step !== "details" || !draft.date || (draft.selectedSlotIso && clinicDateKey(draft.selectedSlotIso) === draft.date)) return;
+    const today = clinicDateKey(new Date().toISOString());
+    const minutes = draft.date === today ? Math.min(1440 - 5, Math.ceil((clinicMinutes(new Date().toISOString()) + 1) / 5) * 5) : 9 * 60;
+    setQuickBookDraft((current) => current.date === draft.date ? { ...current, selectedSlotIso: clinicIso(current.date, minutes) } : current);
+  }, [draft.date, draft.selectedSlotIso, setQuickBookDraft, step]);
 
   useEffect(() => {
     setContactPickerSupported(isBookingContactPickerSupported());
   }, []);
+
+  const upcomingClientId = draft.selectedClient?.id ?? "";
+  useEffect(() => {
+    if (!upcomingClientId) return;
+    const controller = new AbortController();
+    void apiFetchJson<{ items: Array<ClientUpcoming & { customerId: string }> }>(
+      "/followups/clients?" + new URLSearchParams({ view: "all", customerId: upcomingClientId }).toString(),
+      { signal: controller.signal },
+    ).then((result) => {
+      if (!controller.signal.aborted) setUpcoming({ clientId: upcomingClientId, data: result.items.find((item) => item.customerId === upcomingClientId) ?? null });
+    }).catch(() => {
+      // The check is advisory; booking still works without it.
+      if (!controller.signal.aborted) setUpcoming({ clientId: upcomingClientId, data: null });
+    });
+    return () => controller.abort();
+  }, [upcomingClientId]);
+  const bookingDateKey = draft.selectedSlotIso ? clinicDateTime(new Date(draft.selectedSlotIso)).date : draft.date;
+  const upcomingNotice: UpcomingNotice = upcoming && upcoming.clientId === upcomingClientId ? chooseUpcomingNotice(upcoming.data, bookingDateKey) : null;
+  const upcomingBlocked = upcomingNotice?.kind === "same-day" && upcomingAck !== upcomingNotice.atIso;
+  const beyondLimit = isBeyondBookingLimit(draft.date, todayKey);
+  useEffect(() => {
+    limitRequestId.current = "";
+    setLimitFollowup({ state: "idle", error: null });
+  }, [draft.date, upcomingClientId]);
+  // Only offered when the visit is in the schedule data already loaded (its id is needed).
+  const sameDayAppointment = upcomingNotice?.kind === "same-day" && onMoveExisting
+    ? findUpcomingAppointment(app.data.appointments, upcomingClientId, upcomingNotice.atIso)
+    : null;
+  async function moveExistingHere() {
+    if (!sameDayAppointment || !onMoveExisting) return;
+    onMoveExisting({
+      appointment: sameDayAppointment,
+      slotIso: startIsPast ? undefined : draftRef.current.selectedSlotIso || undefined,
+      providerId: draftRef.current.providerId || undefined,
+      date: bookingDateKey,
+    });
+  }
+  const upcomingStrip = upcomingNotice ? (
+    <UpcomingStrip
+      acknowledged={!upcomingBlocked}
+      clientId={upcomingClientId}
+      doctorName={sameDayAppointment?.providerSummary?.name}
+      notice={upcomingNotice}
+      onBookAnyway={() => upcomingNotice.kind === "same-day" && setUpcomingAck(upcomingNotice.atIso)}
+      onMoveHere={sameDayAppointment ? () => void moveExistingHere() : undefined}
+    />
+  ) : null;
+
+  async function addFollowupInstead() {
+    if (!draft.selectedClient || limitFollowup.state === "saving") return;
+    if (!limitRequestId.current) limitRequestId.current = typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `limit-${Date.now()}`;
+    setLimitFollowup({ state: "saving", error: null });
+    try {
+      await apiFetchJson("/followups/clients/" + encodeURIComponent(draft.selectedClient.id) + "/actions", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "schedule", requestId: limitRequestId.current, ...staffFollowupDate(draft.date, ""), reason: "Book appointment" }),
+      });
+      setLimitFollowup({ state: "saved", error: null });
+      window.dispatchEvent(new CustomEvent("clinicflow:followup-changed", { detail: { clientId: draft.selectedClient.id } }));
+    } catch (error) {
+      setLimitFollowup({ state: "idle", error: error instanceof Error ? error.message : "The follow-up was not saved. Try again." });
+    }
+  }
 
   useEffect(() => {
     setImportedContact(null);
@@ -235,194 +353,7 @@ export function GuidedQuickBookFlow({
     };
   }, [draft.phone, step]);
 
-  useEffect(() => {
-    if (
-      step !== "details" ||
-      !draft.providerId ||
-      !procedureValid ||
-      !durationValid ||
-      !draft.date
-    ) {
-      setSlots(null);
-      setRankedAvailability(null);
-      setIsLoadingSlots(false);
-      return;
-    }
-    let active = true;
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => {
-      setIsLoadingSlots(true);
-      setSlotError(null);
-      const request =
-        draft.path === "slot-first" || isCustomProcedure
-          ? loadRankedAvailability(
-              {
-                providerId: draft.providerId,
-                serviceId: isCustomProcedure ? undefined : draft.serviceId,
-                customProcedureName: isCustomProcedure ? draft.customProcedureName?.trim() : undefined,
-                durationMinutes: draft.durationMinutes,
-                date: draft.date,
-                locationId: selectedLocationId!,
-              },
-              controller.signal,
-            )
-          : fetchProviderSlotsForBookingRef.current({
-              providerId: draft.providerId,
-              serviceId: draft.serviceId,
-              durationMinutes: draft.durationMinutes,
-              date: draft.date,
-              locationId: selectedLocationId ?? undefined,
-            });
-      void request
-        .then((response) => {
-          if (!active) return;
-          if ("availabilityVersion" in response) {
-            setRankedAvailability(response);
-            setSlots(null);
-            const currentSelection = draftRef.current.selectedSlotIso;
-            const matchingSelectedSlot = findSelectedBookingSlot(
-              [...response.recommended, ...response.later], currentSelection,
-            );
-            setQuickBookDraft((current) => ({
-              ...current,
-              availabilityVersion: response.availabilityVersion,
-              ...(currentSelection && !current.hold && !current.pendingHold
-                ? matchingSelectedSlot
-                  ? { selectedSlot: matchingSelectedSlot, selectedSlotIso: matchingSelectedSlot.startsAtIso }
-                  : { selectedSlot: null }
-                : {}),
-            }));
-            if (currentSelection && !matchingSelectedSlot && !draftRef.current.hold && !draftRef.current.pendingHold) {
-              setSlotError(
-                "The selected schedule time does not fit this service. Choose another available time.",
-              );
-            }
-          } else {
-            setSlots(response);
-            setRankedAvailability(null);
-            const currentSelection = draftRef.current.selectedSlotIso;
-            if (
-              currentSelection &&
-              !response.slots.some(
-                (slot) => isSameBookingTime(slot.startsAtIso, currentSelection),
-              )
-            ) {
-              setQuickBookDraft((current) => ({
-                ...current,
-                selectedSlotIso: "",
-              }));
-            }
-          }
-        })
-        .catch((error) => {
-          if (error instanceof DOMException && error.name === "AbortError") return;
-          if (active) setSlotError("Available times could not be loaded.");
-        })
-        .finally(() => {
-          if (active) setIsLoadingSlots(false);
-        });
-    }, 180);
-    return () => {
-      active = false;
-      controller.abort();
-      window.clearTimeout(timer);
-    };
-  }, [
-    availabilityRefreshKey,
-    draft.date,
-    draft.path,
-    draft.providerId,
-    draft.serviceId,
-    draft.customProcedureName,
-    draft.procedureMode,
-    isCustomProcedure,
-    procedureValid,
-    draft.durationMinutes,
-    durationValid,
-    selectedLocationId,
-    setQuickBookDraft,
-    step,
-  ]);
-
-  useEffect(() => {
-    if (!draft.hold || draft.hold.status !== "active") {
-      setRemainingSeconds(0);
-      return;
-    }
-    function updateRemaining() {
-      const seconds = remainingHoldSeconds(draft.hold!.expiresAtIso);
-      setRemainingSeconds(seconds);
-      if (seconds === 0 && draftRef.current.hold?.status === "active") {
-        quickBook.setDraft((current) => ({
-          ...current,
-          hold: current.hold
-            ? { ...current.hold, status: "expired" }
-            : null,
-        }));
-      }
-    }
-    updateRemaining();
-    const timer = window.setInterval(updateRemaining, 1000);
-    const onVisibility = () => updateRemaining();
-    document.addEventListener("visibilitychange", onVisibility);
-    window.addEventListener("focus", onVisibility);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
-      window.removeEventListener("focus", onVisibility);
-    };
-  }, [draft.hold, quickBook]);
-
-  useEffect(() => {
-    const hold = draft.hold;
-    if (!hold) {
-      announcedHoldBandRef.current = null;
-      setHoldAnnouncement("");
-      return;
-    }
-    const band =
-      hold.status !== "active" || remainingSeconds === 0
-        ? "expired"
-        : remainingSeconds <= 30
-          ? "thirty"
-          : remainingSeconds <= 60
-            ? "minute"
-            : "active";
-    const key = `${hold.id}:${band}`;
-    if (announcedHoldBandRef.current === key) return;
-    announcedHoldBandRef.current = key;
-    setHoldAnnouncement(
-      band === "expired"
-        ? "The selected time hold expired."
-        : band === "thirty"
-          ? "Thirty seconds remain on the selected time hold."
-          : band === "minute"
-            ? "One minute remains on the selected time hold."
-            : "The selected time is now held.",
-    );
-  }, [draft.hold, remainingSeconds]);
-
-  useEffect(
-    () => () => {
-      const hold = holdRef.current;
-      const confirmationAttempt = confirmationAttemptRef.current;
-      const pending = pendingHoldRef.current;
-      if (pending && !preserveHoldRef.current) {
-        // Closing after a lost response still releases any committed hold.
-        void createBookingSlotHold(pending.request)
-          .then((recovered) => recovered.status === "active" ? releaseBookingSlotHold(recovered.id) : undefined)
-          .catch(() => undefined);
-      }
-      if (
-        hold?.status === "active" &&
-        !preserveHoldRef.current &&
-        !confirmationAttempt?.uncertain
-      ) {
-        void releaseBookingSlotHold(hold.id).catch(() => undefined);
-      }
-    },
-    [],
-  );
+  // Time-based booking (doc 62 §3): Start/End fields and a live check replace the free-time list and holds.
 
   useEffect(() => {
     if (step !== "new-client") {
@@ -506,7 +437,7 @@ export function GuidedQuickBookFlow({
       numberMatchResult: searchResult,
     });
     quickBook.setStep(
-      draft.path === "slot-first" && draft.hold?.status === "active"
+      draft.path === "slot-first" && draft.selectedSlotIso && procedureValid
         ? "ready"
         : "details",
     );
@@ -542,7 +473,7 @@ export function GuidedQuickBookFlow({
         numberMatchResult: result,
         skippedPossibleMatchClientIds: [],
       });
-      if (draft.path === "slot-first" && draft.hold?.status === "active") {
+      if (draft.path === "slot-first" && draft.selectedSlotIso && procedureValid) {
         quickBook.setStep(result.matches.length ? "matches" : "ready");
       } else {
         quickBook.setStep("details");
@@ -563,8 +494,8 @@ export function GuidedQuickBookFlow({
     submitLockRef.current = true;
     quickBook.setBusy(true);
     const retryingUncertain = Boolean(draft.confirmationAttempt?.uncertain);
-    if (!retryingUncertain && (!draft.providerId || !procedureValid || !draft.selectedSlotIso || !procedureValid || !durationValid)) {
-      setFormError("Choose a provider, service, valid duration, date, and available time.");
+    if (!retryingUncertain && (!draft.providerId || !procedureValid || !startIso || !endIso || !durationValid)) {
+      setFormError("Choose a doctor, procedure, date, start and end.");
       submitLockRef.current = false;
       quickBook.setBusy(false);
       return;
@@ -599,12 +530,11 @@ export function GuidedQuickBookFlow({
         providerId: draft.providerId,
         serviceId: isCustomProcedure ? undefined : draft.serviceId,
                 customProcedureName: isCustomProcedure ? draft.customProcedureName?.trim() : undefined,
-        durationMinutes: draft.durationMinutes,
-        startsAtIso: draft.selectedSlotIso,
+        durationMinutes: lengthMinutes,
+        startsAtIso: startIso,
+        endsAtIso: endIso,
         priority: draft.priority,
         notes: draft.notes.trim() || undefined,
-        holdId:
-          draft.path === "slot-first" ? draft.hold?.id : undefined,
         client: draft.selectedClient
           ? {
               mode: "existing",
@@ -638,6 +568,8 @@ export function GuidedQuickBookFlow({
           : `confirm-${Date.now()}-${Math.random().toString(36).slice(2)}`,
       );
       activeAttempt = attempt;
+      // What staff saw before saving; a new overlap in the saved check means someone booked meanwhile.
+      const seenCheck = liveCheck.current ? liveCheck.check : null;
       updateDraft({ confirmationAttempt: attempt });
       preserveHoldRef.current = true;
       backgroundTimer = window.setTimeout(() => {
@@ -668,31 +600,28 @@ export function GuidedQuickBookFlow({
       preserveHoldRef.current = false;
       quickBook.setBusy(false);
       quickBook.setStep("success");
+      const fresh = seenCheck ? newOverlapsSince(seenCheck, result.check) : [];
+      if (fresh.length && !result.replayed) {
+        const other = fresh[0];
+        app.showHeadsUp(`Heads-up: ${other.clientLabel || other.clientName || "another visit"} was booked at ${clinicTime(other.startsAtIso)} for ${provider?.name ?? "this doctor"} just now. Both bookings are saved.`, { label: "Adjust", appointmentId: result.appointment.id });
+      }
+      if (!result.client.created) {
+        setFollowupClose("closing");
+        void closeOpenFollowup({
+          clientId: result.client.id,
+          outcome: bookedOutcome(result.appointment.startsAtIso),
+          taskId: quickBook.prefill.refs?.followupTaskId,
+        }).then((closeResult) => setFollowupClose(closeResult.closed ? "closed" : closeResult.error ? "failed" : "none"));
+      }
     } catch (error) {
       const reason =
         error instanceof ApiRequestError ? error.reason : undefined;
-      if (
-        reason === "HOLD_EXPIRED" ||
-        reason === "HOLD_RELEASED" ||
-        reason === "HOLD_CONSUMED" ||
-        reason === "HOLD_MISMATCH" ||
-        reason === "SLOT_UNAVAILABLE" ||
-        reason === "AVAILABILITY_CHANGED"
-      ) {
+      if (reason === "PAST_TIME") {
+        // The start passed while the form was open: the past-booking flow logs it instead.
         preserveHoldRef.current = false;
-        updateDraft({
-          hold: null,
-          pendingHold: null,
-          selectedSlot: null,
-          selectedSlotIso: "",
-          availabilityVersion: "",
-          confirmationAttempt: null,
-        });
-        setRankedAvailability(null);
-        setSlots(null);
-        setAvailabilityRefreshKey((current) => current + 1);
-        quickBook.setStep("details");
-      } else if (
+        updateDraft({ confirmationAttempt: null });
+        setNowMs(Date.now());
+        quickBook.setStep("details");      } else if (
         reason === "IDENTITY_MATCH_CHANGED" ||
         reason === "MATCH_REVIEW_REQUIRED"
       ) {
@@ -725,16 +654,16 @@ export function GuidedQuickBookFlow({
   }
 
   function continueFromDetails() {
-    if (!durationValid) {
-      setFormError("Enter a duration in 15-minute increments, from 15 to 1440 minutes.");
+    if (beyondLimit) {
+      setFormError(`Bookings open ${BOOKING_LIMIT_DAYS} days ahead. Pick an earlier date or add a follow-up instead.`);
       return;
     }
-    if (draft.path === "client-first" && isLoadingSlots) {
-      setFormError("Wait for the available times to finish updating.");
+    if (!durationValid || startMinutes === null || endMinutes === null || endMinutes <= startMinutes) {
+      setFormError("End must be after Start, in 5-minute steps.");
       return;
     }
-    if (!draft.providerId || !procedureValid || !draft.selectedSlotIso) {
-      setFormError("Choose a provider, procedure, date, and available time.");
+    if (!draft.providerId || !procedureValid || !startIso) {
+      setFormError("Choose a doctor, procedure, date and start.");
       return;
     }
     if (!draft.selectedClient && !draft.newClient) {
@@ -742,212 +671,47 @@ export function GuidedQuickBookFlow({
     } else if (needsMatchReview(draft)) {
       quickBook.setStep("matches");
     } else {
-      quickBook.setStep("ready");
+      // One footer: with the client known, Book saves straight from the form (doc 62 §3).
+      void submitBooking();
     }
   }
 
-  async function chooseRankedSlot(slot: RankedBookingSlot) {
-    // Lock synchronously: a second tap can arrive before React disables the button.
-    if (holdLockRef.current) return;
-    if (
-      !quickBook.selectedLocationId ||
-      !draft.providerId ||
-      !procedureValid
-      || !durationValid
-    ) {
-      setSlotError("Choose a clinic, provider, and procedure first.");
-      return;
-    }
-    holdLockRef.current = true;
-    setIsCreatingHold(true);
-    quickBook.setBusy(true);
-    setSlotError(null);
-    const idempotencyKey =
-      draft.pendingHold?.idempotencyKey ??
-      (typeof crypto !== "undefined" && "randomUUID" in crypto
-        ? crypto.randomUUID()
-        : `hold-${Date.now()}-${Math.random().toString(36).slice(2)}`);
-    const request = draft.pendingHold?.request ?? {
-      draftId: draft.draftId,
-      locationId: quickBook.selectedLocationId,
-      providerId: draft.providerId,
-      serviceId: isCustomProcedure ? undefined : draft.serviceId,
-                customProcedureName: isCustomProcedure ? draft.customProcedureName?.trim() : undefined,
-      durationMinutes: draft.durationMinutes,
-      startsAtIso: slot.startsAtIso,
-      slotId: slot.slotId,
-      availabilityVersion: draft.availabilityVersion,
-      idempotencyKey,
-    };
-    const requestedSlot = draft.pendingHold?.slot ?? slot;
-    updateDraft({ pendingHold: { idempotencyKey, slot: requestedSlot, request } });
-    try {
-      if (draft.hold?.status === "active") {
-        await releaseBookingSlotHold(draft.hold.id);
-        setRankedAvailability(null);
-        setSlots(null);
-        setIsLoadingSlots(true);
-        updateDraft({
-          hold: null,
-          pendingHold: null,
-          selectedSlot: null,
-          selectedSlotIso: "",
-          availabilityVersion: "",
-        });
-        setAvailabilityRefreshKey((current) => current + 1);
-        setSlotError(
-          "The previous time was released. Choose a refreshed time.",
-        );
-        return;
-      }
-      const requestSnapshot = {
-        locationId: request.locationId,
-        providerId: request.providerId,
-        serviceId: request.serviceId,
-        customProcedureName: request.customProcedureName,
-        durationMinutes: request.durationMinutes,
-      };
-      const hold = await createBookingSlotHold(request);
-      const current = draftRef.current;
-      if (
-        quickBook.selectedLocationId !== requestSnapshot.locationId ||
-        current.providerId !== requestSnapshot.providerId ||
-        (current.procedureMode === "custom" ? undefined : current.serviceId) !== requestSnapshot.serviceId ||
-        (current.procedureMode === "custom" ? current.customProcedureName?.trim() : undefined) !== requestSnapshot.customProcedureName ||
-        current.durationMinutes !== requestSnapshot.durationMinutes
-      ) {
-        if (hold.status === "active") await releaseBookingSlotHold(hold.id);
-        updateDraft({ pendingHold: null });
-        setSlotError(
-          "Booking details changed while the time was being held. Choose a time again.",
-        );
-        setAvailabilityRefreshKey((value) => value + 1);
-        return;
-      }
-      if (hold.status !== "active" || remainingHoldSeconds(hold.expiresAtIso) === 0) {
-        updateDraft({ pendingHold: null, hold: null, selectedSlot: null });
-        setSlotError("That time hold expired. Choose a refreshed available time.");
-        setAvailabilityRefreshKey((value) => value + 1);
-        return;
-      }
-      updateDraft({
-        selectedSlot: requestedSlot,
-        selectedSlotIso: requestedSlot.startsAtIso,
-        hold,
-        pendingHold: null,
-      });
-      quickBook.setBusy(false);
-      quickBook.setStep("client");
-    } catch (error) {
-      const uncertain = isUncertainSlotHoldError(error);
-      if (!uncertain) updateDraft({ pendingHold: null });
-      setSlotError(
-        uncertain ? "The connection interrupted the hold response. Check the selected time to continue; it may already be reserved for you." : error instanceof Error
-          ? error.message
-          : "That time could not be held. Choose another slot.",
-      );
-      if (error instanceof ApiRequestError && error.status === 409) {
-        setRankedAvailability(null);
-        setAvailabilityRefreshKey((current) => current + 1);
-      }
-    } finally {
-      holdLockRef.current = false;
-      quickBook.setBusy(false);
-      setIsCreatingHold(false);
-    }
-  }
-
-  async function changeHeldTime() {
-    if (submitLockRef.current || draft.confirmationAttempt?.uncertain) {
-      setFormError("Check the previous booking with Retry safely before choosing another time.");
-      return;
-    }
-    const hold = draft.hold;
-    setRankedAvailability(null);
-    setSlots(null);
-    setIsLoadingSlots(true);
-    quickBook.setBusy(true);
-    setIsCreatingHold(true);
-    setSlotError(null);
-    try {
-      if (hold?.status === "active") {
-        await releaseBookingSlotHold(hold.id);
-      }
-    } catch (error) {
-      setIsLoadingSlots(false);
-      setFormError(
-        error instanceof Error
-          ? error.message
-          : "The held time could not be released. Try again.",
-      );
-      return;
-    } finally {
-      quickBook.setBusy(false);
-      setIsCreatingHold(false);
-    }
-    updateDraft({
-      hold: null,
-      pendingHold: null,
-      selectedSlot: null,
-      selectedSlotIso: "",
-      availabilityVersion: "",
-    });
-    setAvailabilityRefreshKey((current) => current + 1);
-    quickBook.setStep("details");
-  }
-
-  async function updateScheduleSelection(patch: Partial<typeof draft>) {
+  function updateScheduleSelection(patch: Partial<typeof draft>) {
     if (submitLockRef.current || draft.confirmationAttempt?.uncertain) {
       setFormError("Check the previous booking with Retry safely before changing its details.");
       return;
     }
-    if (draft.pendingHold) {
-      setSlotError("Check the selected time before changing booking details.");
-      return;
-    }
     if (Object.entries(patch).every(([key, value]) => draft[key as keyof typeof draft] === value)) return;
-    const hold = draft.hold;
-    const preserveRequestedTime = Boolean(
-      !hold &&
-        draft.selectedSlotIso &&
-        (patch.serviceId !== undefined || "customProcedureName" in patch || "procedureMode" in patch || "durationMinutes" in patch) &&
-        patch.providerId === undefined &&
-        patch.date === undefined,
-    );
-    setRankedAvailability(null);
-    setSlots(null);
-    setIsLoadingSlots(true);
-    if (hold?.status === "active") {
-      quickBook.setBusy(true);
-      setIsCreatingHold(true);
-      setSlotError(null);
-      try {
-        await releaseBookingSlotHold(hold.id);
-      } catch (error) {
-        setIsLoadingSlots(false);
-        setSlotError(
-          error instanceof Error
-            ? error.message
-            : "The held time could not be released. Try again.",
-        );
-        return;
-      } finally {
-        quickBook.setBusy(false);
-        setIsCreatingHold(false);
-      }
-    }
-    updateDraft({
-      ...patch,
-      hold: null,
-      pendingHold: null,
-      selectedSlot: null,
-      selectedSlotIso: preserveRequestedTime ? draft.selectedSlotIso : "",
-      availabilityVersion: "",
+    updateDraft(patch);
+  }
+
+  /** Start/End changed: the start is stored as an ISO time, the end as the length. */
+  function changeTime(next: { start: number; end: number }) {
+    if (!draft.date) return;
+    updateScheduleSelection({ selectedSlotIso: clinicIso(draft.date, next.start), durationMinutes: next.end - next.start });
+  }
+
+  /** One-tap fix from the check: moves the booking (and doctor) and keeps the client and procedure. */
+  function applySuggestion(suggestion: BookingCheckSuggestion) {
+    const minutes = Math.round((new Date(suggestion.endsAtIso).getTime() - new Date(suggestion.startsAtIso).getTime()) / 60_000);
+    updateScheduleSelection({
+      ...(suggestion.providerId ? { providerId: suggestion.providerId } : {}),
+      date: clinicDateKey(suggestion.startsAtIso),
+      selectedSlotIso: clinicIso(clinicDateKey(suggestion.startsAtIso), clinicMinutes(suggestion.startsAtIso)),
+      durationMinutes: minutes,
     });
   }
 
+  function changeTimeFromSummary() {
+    if (submitLockRef.current || draft.confirmationAttempt?.uncertain) {
+      setFormError("Check the previous booking with Retry safely before choosing another time.");
+      return;
+    }
+    quickBook.setStep("details");
+  }
+
   const commonDrawer = {
-    closeDisabled: isSaving || isCreatingHold,
+    closeDisabled: isSaving,
     hidden: quickBook.isMinimized,
     onClose: () => {
       if (confirmationAttemptRef.current?.uncertain) {
@@ -958,6 +722,16 @@ export function GuidedQuickBookFlow({
     },
     title: "Book appointment",
   };
+  // Time-first path: the chosen time stays on one line, with Change, while the client is picked.
+  const timeSummary = draft.path === "slot-first" && startIso && step !== "details" ? (
+    <section className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--selected-border)] bg-[var(--accent-soft)] p-3 text-sm">
+      <p className="min-w-0">
+        <span className="font-semibold">{appointmentWhenLabel(startIso, lengthMinutes, provider?.name)}</span>
+        {procedureName ? ` · ${procedureName}` : ""}
+      </p>
+      <Button onClick={changeTimeFromSummary} variant="ghost">Change</Button>
+    </section>
+  ) : null;
 
   if (prefillLoading && step === "client") return <Drawer {...commonDrawer} context="Loading the client selected for this appointment."><p className="text-sm" role="status">Loading selected client…</p></Drawer>;
 
@@ -972,20 +746,11 @@ export function GuidedQuickBookFlow({
       <Drawer
         {...commonDrawer}
         key={step}
-        context="Only the essentials are required. More details can be added from the Client profile."
-        stepLabel="Step 2 · New Client"
+        context="Name and phone are enough."
+        stepLabel="New client"
       >
         <div className="space-y-5">
-          <BackButton disabled={isSaving || isCreatingHold} onClick={quickBook.back} />
-          <HoldStatus
-            announcement={holdAnnouncement}
-            draft={draft}
-            locationName={bootstrap.location.name}
-            onChangeTime={changeHeldTime}
-            providerName={provider?.name}
-            remainingSeconds={remainingSeconds}
-            serviceName={procedureName}
-          />
+          {timeSummary}
           <ClientMinimalIntakeFields
             autofocus
             disabled={isSearching}
@@ -1006,26 +771,51 @@ export function GuidedQuickBookFlow({
     );
   }
 
+  if (step === "details" && startIsPast && pastConfirmed) {
+    const panelClient = draft.selectedClient
+      ? { id: draft.selectedClient.id, name: draft.selectedClient.name, phone: primaryPhone(draft.selectedClient) }
+      : null;
+    return (
+      <Drawer {...commonDrawer} key="past" context="Log a visit whose time has passed." stepLabel="Past booking">
+        <PastBookingPanel
+          customProcedureName={isCustomProcedure ? draft.customProcedureName?.trim() : undefined}
+          durationMinutes={lengthMinutes}
+          initialClient={panelClient}
+          locationId={selectedLocationId!}
+          notes={draft.notes}
+          onBack={() => setPastConfirmed(false)}
+          onDone={() => { quickBook.setDirty(false); quickBook.closeQuickBook(); }}
+          onLogged={(result) => {
+            app.applyConfirmedBooking({ appointmentId: result.appointment.id, providerId: draft.providerId, dateKey: result.appointment.startsAtIso ? dateKeyInTimeZone(NEPAL_TIME_ZONE, new Date(result.appointment.startsAtIso)) : draft.date, clientId: result.client.id });
+          }}
+          onRebook={(clientId) => {
+            // Rebook / Book now: continue as a normal client-first booking for the same client.
+            void (draft.selectedClient?.id === clientId ? Promise.resolve(draft.selectedClient) : loadBookingClientIdentity(clientId)).then((client) => {
+              setPastConfirmed(false);
+              updateDraft({ path: "client-first", selectedClient: client, newClient: null, phone: primaryPhone(client), selectedSlot: null, selectedSlotIso: "", date: todayKey, hold: null, pendingHold: null, confirmationAttempt: null, confirmationResult: null });
+            }).catch(() => setFormError("The client could not be loaded. Close and book again."));
+          }}
+          procedureName={procedureName}
+          providerId={draft.providerId}
+          providerName={provider?.name}
+          serviceId={isCustomProcedure ? undefined : draft.serviceId}
+          startsAtIso={startIso}
+        />
+      </Drawer>
+    );
+  }
+
   if (step === "details") {
+    const clientKnown = Boolean(draft.selectedClient || draft.newClient);
+    const canBookHere = clientKnown && !needsMatchReview(draft);
     return (
       <Drawer
         {...commonDrawer}
         key={step}
-        context={draft.selectedSlotIso ? "Choose a service, then continue with your selected time." : "Choose a provider, service, and time, then continue."}
-        stepLabel={draft.path === "slot-first" ? "Step 1 · Appointment" : "Step 3 · Appointment"}
-        width={draft.path === "slot-first" ? "default" : "wide"}
+        context="Choose doctor, procedure and time."
+        stepLabel="Appointment"
       >
         <div className="space-y-6">
-          <BackButton disabled={isSaving || isCreatingHold} onClick={quickBook.back} />
-          <HoldStatus
-            announcement={holdAnnouncement}
-            draft={draft}
-            locationName={bootstrap.location.name}
-            onChangeTime={changeHeldTime}
-            providerName={provider?.name}
-            remainingSeconds={remainingSeconds}
-            serviceName={procedureName}
-          />
           {draft.selectedClient ? <ClientSummary client={draft.selectedClient} /> : null}
           {draft.newClient ? (
             <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] p-3 text-sm">
@@ -1034,19 +824,19 @@ export function GuidedQuickBookFlow({
             </div>
           ) : null}
           <section>
-            <h3 className="mb-2 text-sm font-semibold" data-drawer-autofocus tabIndex={-1}>Provider</h3>
+            <h3 className="mb-2 text-sm font-semibold" data-drawer-autofocus={draft.path === "client-first" && draft.selectedClient ? undefined : true} tabIndex={-1}>Doctor</h3>
             <div className="grid gap-2 sm:grid-cols-2">
               {bootstrap.providers.map((item) => (
                 <button
                   aria-pressed={draft.providerId === item.id}
                   className={`${choiceClass} ${draft.providerId === item.id ? selectedChoiceClass : ""}`}
-                  disabled={isCreatingHold || Boolean(draft.pendingHold)}
+                  disabled={isSaving}
                   key={item.id}
                   onClick={() =>
-                    void updateScheduleSelection({
+                    updateScheduleSelection({
                       providerId: item.id,
-                      serviceId: "",
-                      durationMinutes: undefined,
+                      // Keep the procedure when the new doctor offers it.
+                      ...(draft.serviceId && !item.serviceOptions.some((option) => option.serviceId === draft.serviceId) ? { serviceId: "", durationMinutes: undefined } : {}),
                     })
                   }
                   type="button"
@@ -1057,185 +847,98 @@ export function GuidedQuickBookFlow({
               ))}
             </div>
           </section>
-          <Field label="Procedure type" required>
-            <select className={inputClass} value={draft.procedureMode ?? "catalog"} disabled={isCreatingHold || Boolean(draft.pendingHold)}
-              onChange={(event) => void updateScheduleSelection({ procedureMode: event.target.value as "catalog" | "custom", serviceId: "", customProcedureName: "", durationMinutes: event.target.value === "custom" ? 30 : undefined })}>
-              <option value="catalog">Catalog procedure</option>
-              <option value="custom">Custom procedure</option>
-            </select>
-          </Field>
-          {isCustomProcedure ? (
-            <Field label="Custom procedure" required>
-              <input className={inputClass} maxLength={120} value={draft.customProcedureName ?? ""} disabled={isCreatingHold || Boolean(draft.pendingHold)}
-                onChange={(event) => void updateScheduleSelection({ customProcedureName: event.target.value })} placeholder="Describe this visit" />
-              <p className="mt-1 text-xs text-[var(--text-muted)]">Saved on this appointment only.</p>
-            </Field>
-          ) : <Field label="Service" required>
-            <select
-              className={inputClass}
-              disabled={isCreatingHold || Boolean(draft.pendingHold)}
-              onChange={(event) =>
-                void updateScheduleSelection({
-                  serviceId: event.target.value,
-                  durationMinutes: undefined,
-                })
-              }
-              value={draft.serviceId}
-            >
-              <option value="">Choose a service</option>
-              {bootstrap.services
-                .filter((service) =>
-                  provider
-                    ? provider.serviceOptions.some((option) => option.serviceId === service.id)
-                    : true,
-                )
-                .map((service) => (
-                  <option key={service.id} value={service.id}>
-                    {service.name} · {service.durationMinutes} min
-                  </option>
-                ))}
-            </select>
-          </Field>}
-          <Field label="Duration (minutes)" required>
-            <select className={inputClass}
-              disabled={(!isCustomProcedure && !draft.serviceId) || isCreatingHold || Boolean(draft.pendingHold)}
-              value={effectiveDuration ?? ""}
-              onChange={(event) => void updateScheduleSelection({ durationMinutes: Number(event.target.value) })}>
-              <option value="" disabled>Choose duration</option>
-              {Array.from({ length: 96 }, (_, index) => (index + 1) * 15).map((minutes) => <option key={minutes} value={minutes}>{minutes} minutes</option>)}
-            </select>
-            <p className="mt-1 text-xs text-[var(--text-muted)]">Choose the appointment period in 15-minute increments. Availability includes any required buffer.</p>
-            {!durationValid ? <p role="alert" className="text-sm text-[var(--danger)]">Enter 15–1440 minutes in 15-minute increments.</p> : null}
-            {!isCustomProcedure && draft.durationMinutes !== undefined ? (
-              <button className="mt-1 min-h-11 text-sm text-[var(--accent)]" disabled={isCreatingHold || Boolean(draft.pendingHold)} type="button" onClick={() => void updateScheduleSelection({ durationMinutes: undefined })}>Use service duration</button>
-            ) : null}
-            {durationValid && effectiveDuration && draft.selectedSlotIso ? (
-              <p className="mt-1 text-sm">Ends at {new Date(new Date(draft.selectedSlotIso).getTime() + effectiveDuration * 60_000).toLocaleTimeString("en-NP", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Kathmandu" })} · {effectiveDuration} min</p>
-            ) : null}
-          </Field>
-          <DualCalendarDatePicker
-            disabled={isCreatingHold || Boolean(draft.pendingHold)}
-            min={dateKeyInTimeZone(NEPAL_TIME_ZONE)}
-            mode={app.calendarMode}
-            onChange={(date) =>
-              void updateScheduleSelection({ date })
-            }
-            onModeChange={app.setCalendarMode}
-            value={draft.date || app.selectedDate}
+          <ProcedurePicker
+            autoFocus={draft.path === "client-first" && Boolean(draft.selectedClient)}
+            customName={draft.customProcedureName ?? ""}
+            disabled={isSaving}
+            isCustom={isCustomProcedure}
+            onChooseCustom={() => updateScheduleSelection({ procedureMode: "custom", serviceId: "", durationMinutes: effectiveDuration ?? 30 })}
+            onChooseService={(service) => updateScheduleSelection({ procedureMode: "catalog", serviceId: service.id, customProcedureName: "", durationMinutes: undefined })}
+            onCustomName={(value) => updateScheduleSelection({ customProcedureName: value })}
+            selectedServiceId={draft.serviceId}
+            services={bootstrap.services.filter((service) => provider ? provider.serviceOptions.some((option) => option.serviceId === service.id) : true)}
           />
-          {draft.path === "slot-first" ? (
-            <PriorityField draft={draft} updateDraft={updateDraft} />
-          ) : null}
-          {draft.path === "slot-first" && draft.selectedSlotIso && !draft.hold ? (
-            <div className="rounded-lg border border-[var(--accent)] bg-[var(--accent-soft)] p-3 text-sm">
-              <p className="font-semibold text-[var(--foreground)]">Selected time</p>
-              <p className="mt-1 text-[var(--text-muted)]">
-                {new Date(draft.selectedSlotIso).toLocaleString("en-NP", {
-                  dateStyle: "medium",
-                  timeStyle: "short",
-                  timeZone: "Asia/Kathmandu",
-                })}
-                {provider ? ` · ${provider.name}` : ""}
-              </p>
-              <p className="mt-1 text-xs text-[var(--text-muted)]">
-                {!procedureValid
-                  ? "Choose a procedure to check this time."
-                  : isLoadingSlots
-                    ? "Checking this time…"
-                    : draft.selectedSlot
-                      ? "Ready. Continue to choose the Client."
-                      : "Choose another available time below."}
-              </p>
-            </div>
-          ) : null}
-          <section>
-            <div className="mb-2 flex items-center justify-between">
-              <h3 className="text-sm font-semibold">Available times</h3>
-              {isLoadingSlots ? <span aria-live="polite" className="text-xs text-[var(--text-muted)]">Loading…</span> : null}
-            </div>
-            <InlineError message={slotError} />
-            {!procedureValid ? (
-              <p className="rounded-lg bg-[var(--surface-muted)] p-3 text-sm text-[var(--text-muted)]">
-                Choose a procedure to see live availability.
-              </p>
-            ) : rankedAvailability && (rankedAvailability.recommended.length + rankedAvailability.later.length > 0) ? (
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                  {[...rankedAvailability.recommended, ...rankedAvailability.later].map((slot) => (
-                    <RankedSlotButton
-                      disabled={isCreatingHold || Boolean(draft.pendingHold)}
-                      key={slot.slotId}
-                      onClick={() => updateDraft({ selectedSlot: slot, selectedSlotIso: slot.startsAtIso })}
-                      selected={isSameBookingTime(draft.selectedSlotIso, slot.startsAtIso)}
-                      slot={slot}
-                    />
-                  ))}
+          <section className="space-y-4" aria-label="When">
+            <h3 className="text-sm font-semibold">When</h3>
+            <DualCalendarDatePicker
+              disabled={isSaving}
+              min={bookingDateLimits(todayKey).min}
+              mode={app.calendarMode}
+              onChange={(date) => updateScheduleSelection({ date, selectedSlotIso: startMinutes === null ? "" : clinicIso(date, startMinutes) })}
+              onModeChange={app.setCalendarMode}
+              value={draft.date || app.selectedDate}
+            />
+            {startMinutes !== null && endMinutes !== null ? (
+              <>
+                <TimeRangeFields disabled={isSaving} end={endMinutes} onChange={changeTime} start={startMinutes} />
+                {!isCustomProcedure && selectedService && draft.durationMinutes !== undefined && draft.durationMinutes !== Math.max(5, Math.ceil(selectedService.durationMinutes / 5) * 5) ? (
+                  <button className="min-h-10 text-sm text-[var(--accent)]" disabled={isSaving} type="button" onClick={() => updateScheduleSelection({ durationMinutes: undefined })}>Use procedure length ({lengthLabel(Math.max(5, Math.ceil(selectedService.durationMinutes / 5) * 5))})</button>
+                ) : null}
+                {draft.providerId && !startIsPast ? (
+                  <DayStrip check={shownCheck} disabled={isSaving} end={endMinutes} onPick={(minutes) => changeTime({ start: minutes, end: minutes + (endMinutes - startMinutes) })} start={startMinutes} />
+                ) : null}
+              </>
+            ) : null}
+            {beyondLimit ? (
+              <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950" role="status">
+                <p>Bookings open {BOOKING_LIMIT_DAYS} days ahead.</p>
+                {limitFollowup.state === "saved" ? (
+                  <p className="font-medium">Follow-up added for {shortDateLabel(draft.date)} (Book appointment). Call nearer the time to book.</p>
+                ) : draft.selectedClient ? (
+                  <Button loading={limitFollowup.state === "saving"} loadingLabel="Adding follow-up" onClick={() => void addFollowupInstead()} variant="secondary">Add a follow-up for {shortDateLabel(draft.date)} instead</Button>
+                ) : (
+                  <p>Choose the client first to add a follow-up for that date instead.</p>
+                )}
+                {limitFollowup.error ? <p className="text-[var(--danger)]" role="alert">{limitFollowup.error}</p> : null}
               </div>
-            ) : slots?.slots.length ? (
-              <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
-                {slots.slots.map((slot) => (
-                  <button
-                    aria-pressed={isSameBookingTime(draft.selectedSlotIso, slot.startsAtIso)}
-                    className={`${choiceClass} min-h-11 text-center ${isSameBookingTime(draft.selectedSlotIso, slot.startsAtIso) ? selectedChoiceClass : ""}`}
-                    key={slot.startsAtIso}
-                    onClick={() => updateDraft({ selectedSlotIso: slot.startsAtIso })}
-                    type="button"
-                  >
-                    {slot.timeLabel}
-                  </button>
-                ))}
-              </div>
-            ) : procedureValid && !isLoadingSlots ? (
-              <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
-                {draft.pendingHold ? "Your selected time may already be held. Check selected time to continue." : "No times are available on this date. Try another day."}
-              </p>
             ) : null}
           </section>
-          {draft.path === "client-first" ? (
-            <PriorityField draft={draft} updateDraft={updateDraft} />
+          <Field label="Notes">
+            <textarea
+              className={`${inputClass} min-h-20 py-2`}
+              onChange={(event) => updateDraft({ notes: event.target.value })}
+              value={draft.notes}
+            />
+          </Field>
+          {upcomingStrip}
+          {!startIsPast && draft.providerId ? (
+            <BookingCheckStatus
+              check={shownCheck}
+              error={liveCheck.error}
+              loading={liveCheck.loading}
+              onApply={applySuggestion}
+              onOpenVisit={(appointmentId) => { quickBook.minimize(); requestOpenAppointment(appointmentId); }}
+              providerName={providerNameById}
+            />
           ) : null}
-          <details className="rounded-lg border border-[var(--border)] p-3">
-            <summary className="cursor-pointer text-sm font-semibold">Optional details</summary>
-            <div className="mt-4 space-y-4">
-              <p className="text-sm text-[var(--text-muted)]">Location: {bootstrap.location.name}</p>
-              <Field label="Notes">
-                <textarea
-                  className={`${inputClass} min-h-24 py-2`}
-                  onChange={(event) => updateDraft({ notes: event.target.value })}
-                  value={draft.notes}
-                />
-              </Field>
-            </div>
-          </details>
           <InlineError message={formError} />
+          {startIsPast ? (
+            <div className="booking-footer sticky -bottom-5 -mx-5 space-y-3 border-t border-amber-300 bg-amber-50 px-5 py-4" role="group" aria-label="Past time">
+              <p className="text-sm font-medium text-amber-950">{pastConfirmMessage(startIso)}</p>
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button onClick={quickBook.back} variant="ghost">Back</Button>
+                <Button disabled={!procedureValid || !durationValid} onClick={() => setPastConfirmed(true)}>Log past booking</Button>
+              </div>
+            </div>
+          ) : (
           <Footer>
-            <Button disabled={isSaving || isCreatingHold} onClick={quickBook.back} variant="ghost">Back</Button>
-            {draft.path === "client-first" ? (
-              <Button disabled={isLoadingSlots} loading={isSaving} loadingLabel="Booking appointment" onClick={continueFromDetails}>
-              {!draft.selectedClient && !draft.newClient
+            <Button disabled={isSaving} onClick={quickBook.back} variant="ghost">Back</Button>
+            <Button
+              disabled={beyondLimit || (canBookHere && upcomingBlocked && !draft.confirmationAttempt?.uncertain)}
+              loading={isSaving}
+              loadingLabel="Booking appointment"
+              onClick={continueFromDetails}
+            >
+              {!clientKnown
                 ? "Choose Client"
                 : needsMatchReview(draft)
                   ? "Review matches"
-                  : "Review booking"}
-              </Button>
-            ) : draft.hold?.status === "active" ? (
-              <Button onClick={continueFromDetails}>Continue</Button>
-            ) : (
-              draft.selectedSlot || draft.pendingHold ? (
-                <Button
-                  disabled={isCreatingHold || isLoadingSlots}
-                  loading={isCreatingHold}
-                  loadingLabel="Holding selected time"
-                  onClick={() => void chooseRankedSlot(draft.pendingHold?.slot ?? draft.selectedSlot!)}
-                >
-                  {draft.pendingHold ? "Check selected time" : "Continue"}
-                </Button>
-              ) : (
-                <span className="self-center text-xs text-[var(--text-muted)]">
-                  Select an available time to continue
-                </span>
-              )
-            )}
+                  : draft.confirmationAttempt?.uncertain
+                    ? "Retry safely"
+                    : bookButtonLabel(shownCheck)}
+            </Button>
           </Footer>
+          )}
         </div>
       </Drawer>
     );
@@ -1247,20 +950,11 @@ export function GuidedQuickBookFlow({
       <Drawer
         {...commonDrawer}
         key={step}
-        context="Choose a record only when you are confident it is the same person."
-        stepLabel="Step 4 · Possible matches"
+        context="Pick a record only if it is the same person."
+        stepLabel="Possible matches"
       >
         <div className="space-y-4">
-          <BackButton disabled={isSaving || Boolean(draft.confirmationAttempt?.uncertain)} onClick={quickBook.back} />
-          <HoldStatus
-            announcement={holdAnnouncement}
-            draft={draft}
-            locationName={bootstrap.location.name}
-            onChangeTime={changeHeldTime}
-            providerName={provider?.name}
-            remainingSeconds={remainingSeconds}
-            serviceName={procedureName}
-          />
+          {timeSummary}
           <div aria-live="polite" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900" data-drawer-autofocus tabIndex={-1}>
             No match is selected automatically.
           </div>
@@ -1287,10 +981,7 @@ export function GuidedQuickBookFlow({
           <Footer>
             <Button disabled={isSaving} onClick={quickBook.back} variant="ghost">Back</Button>
             <Button
-              disabled={
-                draft.path === "slot-first" &&
-                draft.hold?.status !== "active"
-              }
+              disabled={isSaving}
               onClick={() => {
                 updateDraft({
                   skippedPossibleMatchClientIds: matches.map(
@@ -1314,7 +1005,7 @@ export function GuidedQuickBookFlow({
       <Drawer
         {...commonDrawer}
         key={step}
-        context="The appointment was confirmed by the clinic server."
+        context="Saved."
         stepLabel="Appointment booked"
       >
         <div
@@ -1332,18 +1023,26 @@ export function GuidedQuickBookFlow({
           <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-3 rounded-lg border border-[var(--border)] p-4 text-sm">
             <dt className="text-[var(--text-muted)]">Client</dt>
             <dd className="font-medium">{result.client.name}</dd>
-            <dt className="text-[var(--text-muted)]">Service</dt>
-            <dd className="font-medium">{selectedService?.name}</dd>
-            <dt className="text-[var(--text-muted)]">Time</dt>
+            <dt className="text-[var(--text-muted)]">Procedure</dt>
+            <dd className="font-medium">{procedureName ?? selectedService?.name}</dd>
+            <dt className="text-[var(--text-muted)]">When</dt>
             <dd className="font-medium">
-              {new Date(result.appointment.startsAtIso).toLocaleString(
-                "en-NP",
-                { timeZone: "Asia/Kathmandu" },
-              )}
+              {appointmentWhenLabel(result.appointment.startsAtIso, result.appointment.durationMinutes, provider?.name)}
             </dd>
             <dt className="text-[var(--text-muted)]">Status</dt>
-            <dd className="font-medium">{result.appointment.status}</dd>
+            <dd className="font-medium">Booked</dd>
           </dl>
+          {result.check && result.check.result !== "free" ? (
+            <div className={`rounded-lg border p-3 text-sm ${result.check.result === "overlap" ? "border-orange-300 bg-orange-50 text-orange-950" : "border-amber-300 bg-[#fff7e0] text-[#7a5200]"}`} role="status">
+              <p className="font-medium">Saved · {checkStatusLine(result.check).text}</p>
+              <p className="mt-1">You can adjust the time from the visit on the schedule.</p>
+            </div>
+          ) : null}
+          {followupClose === "closed" ? (
+            <p className="rounded-lg bg-[var(--surface-muted)] p-3 text-sm" role="status">Open follow-up closed: {bookedOutcome(result.appointment.startsAtIso)}.</p>
+          ) : followupClose === "failed" ? (
+            <p className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950" role="alert">The open follow-up was not closed. Mark it done on the follow-up list.</p>
+          ) : null}
           {result.replayed ? (
             <p className="text-sm text-[var(--text-muted)]">
               This confirmed result was safely restored from an earlier
@@ -1362,28 +1061,16 @@ export function GuidedQuickBookFlow({
   }
 
   if (step === "ready") {
-    const slotFirstUnavailable =
-      draft.path === "slot-first" &&
-      draft.hold?.status !== "active" &&
-      !draft.confirmationAttempt?.uncertain;
+    const slotFirstUnavailable = !startIso && !draft.confirmationAttempt?.uncertain;
     return (
       <Drawer
         {...commonDrawer}
         key={step}
-        context="Review the Client and appointment details before booking."
+        context="Check and book."
         stepLabel="Confirm appointment"
       >
         <div className="space-y-5">
-          <BackButton disabled={isSaving || Boolean(draft.confirmationAttempt?.uncertain)} onClick={quickBook.back} />
-          <HoldStatus
-            announcement={holdAnnouncement}
-            draft={draft}
-            locationName={bootstrap.location.name}
-            onChangeTime={changeHeldTime}
-            providerName={provider?.name}
-            remainingSeconds={remainingSeconds}
-            serviceName={procedureName}
-          />
+          {timeSummary}
           {draft.selectedClient ? (
             <>
               <ClientSummary client={draft.selectedClient} />
@@ -1410,33 +1097,10 @@ export function GuidedQuickBookFlow({
             <dd className="font-medium">{provider?.name}</dd>
             <dt className="text-[var(--text-muted)]">Service</dt>
             <dd className="font-medium">
-              {selectedService?.name} · {effectiveDuration} min
+              {procedureName} · {lengthLabel(lengthMinutes)}
             </dd>
-            <dt className="text-[var(--text-muted)]">Time</dt>
-            <dd className="space-y-1 font-medium">
-              {draft.selectedSlotIso ? (
-                <>
-                  <DualDateDisplay
-                    iso={draft.selectedSlotIso}
-                    mode="AD"
-                    variant="short"
-                  />
-                  <span className="block">
-                    {new Date(
-                      draft.selectedSlotIso,
-                    ).toLocaleTimeString("en-NP", {
-                      hour: "2-digit",
-                      minute: "2-digit",
-                      timeZone: "Asia/Kathmandu",
-                    })}
-                  </span>
-                </>
-              ) : (
-                "Not selected"
-              )}
-            </dd>
-            <dt className="text-[var(--text-muted)]">Priority</dt>
-            <dd className="font-medium">{draft.priority}</dd>
+            <dt className="text-[var(--text-muted)]">When</dt>
+            <dd className="font-medium">{startIso ? appointmentWhenLabel(startIso, lengthMinutes, undefined) : "Not selected"}</dd>
           </dl>
           <details className="rounded-lg border border-[var(--border)] p-3">
             <summary className="cursor-pointer text-sm font-semibold">
@@ -1447,6 +1111,18 @@ export function GuidedQuickBookFlow({
               <p>Notes: {draft.notes.trim() || "None"}</p>
             </div>
           </details>
+          {upcomingStrip}
+          {startIsPast ? (
+            <p className="rounded-lg border border-amber-300 bg-[#fff7e0] p-3 text-sm text-[#7a5200]" role="status">This time has passed. Go back and use Log past booking.</p>
+          ) : (
+            <BookingCheckStatus
+              check={shownCheck}
+              error={liveCheck.error}
+              loading={liveCheck.loading}
+              onApply={applySuggestion}
+              providerName={providerNameById}
+            />
+          )}
           <InlineError message={formError} />
           {draft.confirmationAttempt?.uncertain ? (
             <div className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
@@ -1455,7 +1131,7 @@ export function GuidedQuickBookFlow({
             </div>
           ) : null}
           {slotFirstUnavailable ? (
-            <Button className="w-full" onClick={changeHeldTime}>
+            <Button className="w-full" onClick={changeTimeFromSummary}>
               Choose another time
             </Button>
           ) : (
@@ -1468,13 +1144,14 @@ export function GuidedQuickBookFlow({
                 Back
               </Button>
               <Button
+                disabled={(upcomingBlocked || startIsPast) && !draft.confirmationAttempt?.uncertain}
                 loading={isSaving}
                 loadingLabel="Booking appointment"
                 onClick={() => void submitBooking()}
               >
                 {draft.confirmationAttempt?.uncertain
                   ? "Retry safely"
-                  : "Book appointment"}
+                  : bookButtonLabel(shownCheck)}
               </Button>
             </Footer>
           )}
@@ -1487,21 +1164,13 @@ export function GuidedQuickBookFlow({
       <Drawer
         {...commonDrawer}
         key={step}
-      context="Search by phone number, choose a recent Client, or start a minimal new entry."
-      stepLabel="Step 1 · Client"
+      context="Search by phone or pick a recent client."
+      stepLabel="Client"
     >
       <div className="space-y-5">
         {onBack ? <BackButton onClick={onBack} /> : null}
         {prefillError ? <div className="space-y-2 text-sm" role="alert"><p>{prefillError}</p><Button onClick={() => setPrefillRevision(value => value + 1)} variant="secondary">Retry selected client</Button></div> : null}
-        <HoldStatus
-          announcement={holdAnnouncement}
-          draft={draft}
-          locationName={bootstrap.location.name}
-          onChangeTime={changeHeldTime}
-          providerName={provider?.name}
-          remainingSeconds={remainingSeconds}
-          serviceName={procedureName}
-        />
+          {timeSummary}
         <Field label="Client phone number">
           <div className="relative">
             <Search aria-hidden="true" className="absolute left-3 top-3 text-[var(--text-muted)]" size={17} />
@@ -1521,10 +1190,7 @@ export function GuidedQuickBookFlow({
             <Button loading={isPickingContact} loadingLabel="Choosing contact" onClick={() => void choosePhoneContact()} variant="secondary">
               Choose phone contact
             </Button>
-          ) : (
-            <p>Phone contacts are unavailable in this browser. Enter or paste a number.</p>
-          )}
-          <p>For a recent call, copy the number from your phone’s Recents and paste it here.</p>
+          ) : null}
           {contactMessage ? <p role="status">{contactMessage}</p> : null}
           {contactPhoneChoices ? (
             <fieldset className="space-y-2 rounded-lg border border-[var(--border)] p-3">
@@ -1556,7 +1222,7 @@ export function GuidedQuickBookFlow({
                   >
                     <span className="flex items-center justify-between gap-2">
                       <strong>{match.client.name}</strong>
-                      <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold capitalize text-amber-800">
+                      <span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-semibold capitalize text-amber-800">
                         {match.classification.replace("_", " ")}
                       </span>
                     </span>
@@ -1609,8 +1275,8 @@ export function GuidedQuickBookFlow({
               New Client
             </Button>
           ) : null}
-          {draft.path === "slot-first" && draft.hold ? (
-            <Button className="h-11" onClick={changeHeldTime} variant="secondary">
+          {draft.path === "slot-first" && draft.selectedSlotIso ? (
+            <Button className="h-11" onClick={changeTimeFromSummary} variant="secondary">
               <CalendarDays aria-hidden="true" size={17} />
               Change time
             </Button>
@@ -1624,7 +1290,7 @@ export function GuidedQuickBookFlow({
               variant="secondary"
             >
               <CalendarDays aria-hidden="true" size={17} />
-              View slots first
+              Pick time first
             </Button>
           )}
         </div>
@@ -1643,146 +1309,37 @@ function normalizeStep(value: string | null): GuidedBookingStep {
     : "client";
 }
 
-function RankedSlotButton({
-  disabled,
-  onClick,
-  selected,
-  slot,
-}: {
-  disabled: boolean;
-  onClick: () => void;
-  selected: boolean;
-  slot: RankedBookingSlot;
-}) {
-  return (
-    <button
-      aria-pressed={selected}
-      className={`${choiceClass} min-h-16 text-center disabled:cursor-wait disabled:opacity-60 ${selected ? selectedChoiceClass : ""}`}
-      disabled={disabled}
-      onClick={onClick}
-      type="button"
-    >
-      <span className="block font-semibold tabular-nums">{slot.timeLabel}</span>
-      <span className="mt-1 block text-[11px] text-[var(--text-muted)]">
-        {slot.rankReason === "earliest"
-          ? "Earliest"
-          : slot.recommended
-            ? "Recommended"
-            : "Later"}
-      </span>
-    </button>
-  );
-}
-
-function HoldStatus({
-  announcement,
-  draft,
-  locationName,
-  onChangeTime,
-  providerName,
-  remainingSeconds,
-  serviceName,
-}: {
-  announcement: string;
-  draft: GuidedBookingDraft;
-  locationName: string;
-  onChangeTime: () => void;
-  providerName?: string;
-  remainingSeconds: number;
-  serviceName?: string;
-}) {
-  const hold = draft.hold;
-  const liveRemainingSeconds =
-    remainingSeconds ||
-    (hold ? remainingHoldSeconds(hold.expiresAtIso) : 0);
-  const expired =
-    !hold || hold.status !== "active" || liveRemainingSeconds <= 0;
-  const expiryAlertRef = useRef<HTMLElement | null>(null);
-
-  useEffect(() => {
-    if (hold && expired) {
-      expiryAlertRef.current?.focus();
-    }
-  }, [expired, hold]);
-
-  if (draft.path !== "slot-first" || !hold) return null;
-
-  if (draft.confirmationAttempt?.uncertain) {
-    return <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900" role="status">
-      The booking response is pending. Retry safely before choosing another time, even if this hold has expired.
-    </p>;
-  }
-
-  return (
-    <section
-      className={`rounded-lg border p-3 text-sm ${
-        expired
-          ? "border-rose-200 bg-rose-50"
-          : "border-emerald-200 bg-emerald-50"
-      }`}
-      ref={expiryAlertRef}
-      role={expired ? "alert" : "status"}
-      tabIndex={expired ? -1 : undefined}
-    >
-      <span aria-live="polite" className="sr-only">
-        {announcement}
-      </span>
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <p className="font-semibold">
-            {expired ? "This hold expired" : "Selected time held"}
-          </p>
-          <p className="mt-1 text-xs text-[var(--text-muted)]">
-            {new Date(hold.startsAtIso).toLocaleString("en-NP", {
-              dateStyle: "medium",
-              timeStyle: "short",
-              timeZone: "Asia/Kathmandu",
-            })}
-          </p>
-          <p className="mt-1 text-xs text-[var(--text-muted)]">
-            {[providerName, serviceName, locationName]
-              .filter(Boolean)
-              .join(" · ")}
-          </p>
-          {!expired ? (
-            <p className="mt-1 font-semibold tabular-nums">
-              Time held: {formatHoldCountdown(liveRemainingSeconds)}
-            </p>
-          ) : (
-            <p className="mt-1">Your other details are still saved.</p>
-          )}
-        </div>
-        <Button onClick={onChangeTime} variant="ghost">
-          {expired ? "Choose another time" : "Change time"}
-        </Button>
+function UpcomingStrip({ acknowledged, clientId, doctorName, notice, onBookAnyway, onMoveHere }: { acknowledged: boolean; clientId: string; doctorName?: string; notice: NonNullable<UpcomingNotice>; onBookAnyway: () => void; onMoveHere?: () => void }) {
+  const viewHref = "/clients/" + encodeURIComponent(clientId);
+  if (notice.kind === "same-day") {
+    const time = clinicDateTime(new Date(notice.atIso)).time;
+    return (
+      <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950" role="status">
+        <p className="font-medium">Already booked today {time}{doctorName ? ` · ${doctorName}` : ""}.{acknowledged ? " Booking another visit anyway." : ""}</p>
+        {!acknowledged ? (
+          <div className="flex flex-wrap gap-2">
+            {onMoveHere ? <Button onClick={onMoveHere} variant="secondary">Move that one here</Button> : null}
+            <a className="inline-flex min-h-10 items-center rounded-md border border-amber-300 bg-white px-3 font-medium" href={viewHref} rel="noopener" target="_blank">View that visit</a>
+            <Button onClick={onBookAnyway} variant="secondary">Book anyway</Button>
+          </div>
+        ) : null}
       </div>
-    </section>
-  );
-}
-
-function PriorityField({
-  draft,
-  updateDraft,
-}: {
-  draft: GuidedBookingDraft;
-  updateDraft: (patch: Partial<GuidedBookingDraft>) => void;
-}) {
+    );
+  }
+  if (notice.kind === "other-day") {
+    const at = clinicDateTime(new Date(notice.atIso));
+    return (
+      <p className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--selected-border)] bg-[var(--accent-soft)] p-3 text-sm" role="status">
+        <span>Next visit {shortDateLabel(at.date, at.time)}</span>
+        <a className="font-medium text-[var(--accent)] underline" href={viewHref} rel="noopener" target="_blank">View</a>
+      </p>
+    );
+  }
+  const due = clinicDateTime(new Date(notice.dueAtIso));
   return (
-    <Field label="Priority">
-      <select
-        className={inputClass}
-        onChange={(event) =>
-          updateDraft({
-            priority: event.target.value as GuidedBookingDraft["priority"],
-          })
-        }
-        value={draft.priority}
-      >
-        {["Low", "Normal", "High", "Urgent"].map((priority) => (
-          <option key={priority}>{priority}</option>
-        ))}
-      </select>
-    </Field>
+    <p className="rounded-lg border border-[var(--selected-border)] bg-[var(--accent-soft)] p-3 text-sm" role="status">
+      Follow-up planned {shortDateLabel(due.date, notice.dateOnly === false || (notice.dateOnly !== true && due.time !== "00:00") ? due.time : undefined)}. Booking will close it.
+    </p>
   );
 }
 
@@ -1798,7 +1355,7 @@ function BackButton({ disabled = false, onClick }: { disabled?: boolean; onClick
 function ClientSummary({ client }: { client: BookingClientIdentity }) {
   return (
     <div className="flex items-center gap-3">
-      <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--accent-strong)]">
+      <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--ink)]">
         <Users aria-hidden="true" size={17} />
       </span>
       <span>
@@ -1832,4 +1389,20 @@ function Footer({ children }: { children: ReactNode }) {
       {children}
     </div>
   );
+}
+
+/** One picker for catalog services and a one-off "Other" procedure (replaces the type select + service select). */
+export function ProcedurePicker({ autoFocus = false, services, selectedServiceId, isCustom, customName, disabled, onChooseService, onChooseCustom, onCustomName }: {
+  autoFocus?: boolean; services: Array<{ id: string; name: string; durationMinutes: number }>; selectedServiceId: string; isCustom: boolean; customName: string; disabled: boolean;
+  onChooseService: (service: { id: string; durationMinutes: number }) => void; onChooseCustom: () => void; onCustomName: (value: string) => void;
+}) {
+  const chip = (selected: boolean) => `min-h-10 rounded-full border px-3 text-sm font-medium disabled:opacity-50 ${selected ? "border-[var(--selected-border)] bg-[var(--accent-soft)] text-[var(--selected-text)]" : "border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--color-hover)]"}`;
+  return <fieldset className="space-y-2">
+    <legend className="mb-2 text-sm font-medium" data-drawer-autofocus={autoFocus || undefined} tabIndex={autoFocus ? -1 : undefined}>Procedure <span className="text-[var(--danger)]">*</span></legend>
+    <div className="flex flex-wrap gap-2">
+      {services.map((service) => <button key={service.id} type="button" aria-pressed={!isCustom && selectedServiceId === service.id} className={chip(!isCustom && selectedServiceId === service.id)} disabled={disabled} onClick={() => onChooseService(service)}>{service.name} <span className="text-[var(--text-muted)]">· {service.durationMinutes} min</span></button>)}
+      <button type="button" aria-pressed={isCustom} className={chip(isCustom)} disabled={disabled} onClick={onChooseCustom}>Other</button>
+    </div>
+    {isCustom ? <input aria-label="Other procedure" className="h-11 w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 text-sm outline-none focus:border-[var(--accent)]" maxLength={120} value={customName} disabled={disabled} onChange={(event) => onCustomName(event.target.value)} placeholder="Describe this visit" autoFocus /> : null}
+  </fieldset>;
 }

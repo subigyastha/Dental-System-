@@ -1,3 +1,4 @@
+import { displayAppointmentStatus } from "../scheduling/booking-time";
 import { Inject, Injectable, NotFoundException } from "@nestjs/common";
 import { UserRole } from "@prisma/client";
 
@@ -108,7 +109,7 @@ export class DashboardBootstrapService {
         id: appointment.id,
         startsAtIso: appointment.startsAt.toISOString(),
         endsAtIso: appointment.endsAt.toISOString(),
-        status: appointment.status,
+        status: displayAppointmentStatus(appointment.status),
         priority: appointment.priority,
         client: { id: appointment.customer.id, name: appointment.customer.fullName, clientCode: appointment.customer.patientCode },
         provider: { id: appointment.provider.id, name: appointment.provider.displayName },

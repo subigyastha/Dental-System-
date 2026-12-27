@@ -26,6 +26,7 @@ import {
   type ScheduleBootstrap,
 } from "@/lib/schedule-bootstrap";
 import { isPlatformOnlyUser } from "@/lib/session-routing";
+import { hiddenRouteRedirect, resolveModuleSwitches } from "@/lib/module-switches";
 import { subscribeToSessionEnd } from "@/lib/session-events";
 import {
   clearWorkspaceSessionCache,
@@ -47,7 +48,6 @@ export function WorkspaceRoot({
   const router = useRouter();
   const pathname = usePathname();
   const dataPolicy = workspaceDataPolicy(pathname);
-  const redirectProviderFromDashboard = pathname === "/dashboard";
   const [data, setData] = useState<OperationalData | null>(null);
   const [workspaceBootstrap, setWorkspaceBootstrap] =
     useState<WorkspaceBootstrap | null>(null);
@@ -74,12 +74,11 @@ export function WorkspaceRoot({
         return;
       }
 
-      if (
-        redirectProviderFromDashboard &&
-        user.providerId &&
-        ["Provider", "Assistant"].includes(user.role)
-      ) {
-        router.replace("/my-schedule");
+      const modules = resolveModuleSwitches(bootstrap.context.modules);
+      const hiddenRedirect = hiddenRouteRedirect(pathname, modules);
+      if (hiddenRedirect) {
+        // A switched-off module's route goes to the home screen.
+        router.replace(hiddenRedirect);
         return;
       }
 
@@ -87,8 +86,11 @@ export function WorkspaceRoot({
       setWorkspaceBootstrap(bootstrap);
       setData(minimalOperationalData(bootstrap));
       if (dataPolicy === "schedule-bootstrap" && scheduleRequest) {
-        const scheduleResponse = await scheduleRequest;
-        setData(
+        // Today still works without the provider list (roles without schedule access).
+        const scheduleResponse = pathname.startsWith("/today")
+          ? await scheduleRequest.catch(() => null)
+          : await scheduleRequest;
+        if (scheduleResponse) setData(
           scheduleOperationalData(
             bootstrap,
             unwrapScheduleBootstrap(scheduleResponse),
@@ -109,7 +111,7 @@ export function WorkspaceRoot({
         "Clinic data is temporarily unavailable. Check your connection and try again.",
       );
     }
-  }, [dataPolicy, pathname, redirectProviderFromDashboard, router]);
+  }, [dataPolicy, pathname, router]);
 
   useEffect(() => {
     void loadWorkspace();
@@ -218,7 +220,7 @@ function WorkspaceUnavailable({ onRetry }: { onRetry: () => void }) {
         aria-labelledby="workspace-unavailable-title"
         className="w-full max-w-md rounded-xl border border-[var(--border)] bg-[var(--surface)] p-6 text-center shadow-[var(--card-shadow)]"
       >
-        <p className="text-sm font-semibold uppercase tracking-[0.14em] text-[var(--text-muted)]">
+        <p className="text-sm font-semibold text-[var(--text-muted)]">
           Workspace unavailable
         </p>
         <h1 className="mt-3 text-xl font-semibold text-[var(--foreground)]" id="workspace-unavailable-title">
@@ -228,7 +230,7 @@ function WorkspaceUnavailable({ onRetry }: { onRetry: () => void }) {
           No local or sample data is shown while the secure clinic API is unavailable.
         </p>
         <button
-          className="mt-5 rounded-md bg-[var(--brand)] px-4 py-2 text-sm font-semibold text-white hover:bg-[var(--brand-strong)] focus-visible:outline-none"
+          className="mt-5 rounded-md bg-[var(--brand)] px-4 py-2 text-sm font-semibold text-white hover:bg-[var(--accent-strong)] focus-visible:outline-none"
           onClick={onRetry}
           type="button"
         >
