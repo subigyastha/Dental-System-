@@ -536,7 +536,7 @@ function ScheduleModal({
                       ),
                     )
                   }
-                 
+
                   value={entry.startsAtLocal}
                 />
                 <ClockInput
@@ -548,7 +548,7 @@ function ScheduleModal({
                       ),
                     )
                   }
-                 
+
                   value={entry.endsAtLocal}
                 />
                 <input
@@ -637,7 +637,7 @@ function ScheduleModal({
                     ),
                   )
                 }
-               
+
                 value={entry.startsAtLocal}
               />
               <ClockInput
@@ -649,7 +649,7 @@ function ScheduleModal({
                     ),
                   )
                 }
-               
+
                 value={entry.endsAtLocal}
               />
               <input
@@ -778,7 +778,7 @@ function BlockedTimeEditor({
             startsAtIso: buildBlockedTimeIso(adDate, event.target.value),
           })
         }
-       
+
         value={startTime}
       />
       <ClockInput
@@ -789,7 +789,7 @@ function BlockedTimeEditor({
             endsAtIso: buildBlockedTimeIso(adDate, event.target.value),
           })
         }
-       
+
         value={endTime}
       />
       <input

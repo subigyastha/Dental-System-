@@ -122,7 +122,7 @@ function ProviderScheduleModal({
                     ),
                   )
                 }
-               
+
                 value={entry.startsAtLocal}
               />
               <ClockInput
@@ -134,7 +134,7 @@ function ProviderScheduleModal({
                     ),
                   )
                 }
-               
+
                 value={entry.endsAtLocal}
               />
               <input
@@ -203,7 +203,7 @@ function ProviderScheduleModal({
                       ),
                     )
                   }
-                 
+
                   value={entry.startsAtLocal}
                 />
                 <ClockInput
@@ -215,7 +215,7 @@ function ProviderScheduleModal({
                       ),
                     )
                   }
-                 
+
                   value={entry.endsAtLocal}
                 />
                 <input
@@ -302,7 +302,7 @@ function ProviderScheduleModal({
                     ),
                   )
                 }
-               
+
                 value={minutesToTimeInput(getMinutesInNepalFromIso(entry.startsAtIso))}
               />
               <ClockInput
@@ -322,7 +322,7 @@ function ProviderScheduleModal({
                     ),
                   )
                 }
-               
+
                 value={minutesToTimeInput(getMinutesInNepalFromIso(entry.endsAtIso))}
               />
               <input
