@@ -234,24 +234,24 @@ test(
           createdAt: expiredCreatedAt,
         },
       });
-      await assert.rejects(
-        service.confirm(
-          {
-            ...dtoAt(expiredStart),
-            draftId: expiredDraftId,
-            holdId: expiredHold.id,
-          },
-          `${prefix}-expired-confirm`,
-          actor,
-        ),
-        (error) => domainReason(error) === "HOLD_EXPIRED",
+      // Staff never need a hold (doc 64 §3): their own expired one is tidied up, never refused.
+      const withExpiredHold = await service.confirm(
+        {
+          ...dtoAt(expiredStart),
+          draftId: expiredDraftId,
+          holdId: expiredHold.id,
+        },
+        `${prefix}-expired-confirm`,
+        actor,
       );
+      assert.deepEqual(withExpiredHold.hold, { id: expiredHold.id, status: "consumed" });
       assert.equal(
         await prisma.appointment.count({
           where: { organizationId, startsAt: expiredStart },
         }),
-        0,
+        1,
       );
+      assert.ok((await prisma.bookingSlotHold.findUniqueOrThrow({ where: { id: expiredHold.id } })).consumedAt);
 
       // A custom visit reserves exactly its requested duration plus the buffer.
       // Exercise the database exclusion constraint, receipt, and hold consumption.

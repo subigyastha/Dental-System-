@@ -107,7 +107,11 @@ test(
       assert.ok(attemptRecord.recordedAt > attemptRecord.occurredAt);
       assert.equal(await prisma.communicationLog.count({ where: { organizationId: organizationA, customerId: clientA, purpose: "follow_up" } }), 1, "retries create one contact record");
       assert.equal((await contactAction(clientA, { ...unscheduled, channel: "sms" })).status, 409);
-      assert.equal((await contactAction(clientA, { ...unscheduled, requestId: "invalid-response", responseText: "Client says better" })).status, 400);
+      // Either outcome may carry a note; without an answer it is the staff's note, never the client's words.
+      assert.equal((await contactAction(clientA, { ...unscheduled, requestId: "no-answer-note", responseText: "Phone switched off" })).status, 201);
+      const noAnswerNote = await prisma.communicationLog.findFirstOrThrow({ where: { organizationId: organizationA, requestId: "no-answer-note" } });
+      assert.equal(noAnswerNote.responseText, null); assert.deepEqual(noAnswerNote.metadata, { staffNote: "Phone switched off" });
+      assert.equal((await getClients()).items[0].lastReachedAtIso, null, "a no-answer note is not a client response");
       assert.equal((await contactAction(clientA, { ...unscheduled, requestId: "invalid-channel", channel: "unsupported" })).status, 400);
       assert.equal((await contactAction(clientA, { ...unscheduled, requestId: "spoof-source", source: "integration" })).status, 201);
       assert.equal((await prisma.communicationLog.findFirstOrThrow({ where: { organizationId: organizationA, requestId: "spoof-source" } })).source, "manual", "source is server-owned; unknown request fields are stripped");
