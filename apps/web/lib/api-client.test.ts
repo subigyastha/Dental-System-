@@ -195,7 +195,10 @@ test("v1 errors preserve a safe domain reason for deterministic recovery", async
   }
 });
 
-test("a CSRF token made stale by another tab is refreshed once and the save retried", async () => {
+for (const [shape, refusal] of [
+  ["v1 envelope", { error: { code: "unauthenticated", message: "Invalid CSRF token" }, meta: { apiVersion: "v1", requestId: "r" } }],
+  ["plain", { message: "Invalid CSRF token" }],
+] as const) test(`a CSRF token made stale by another tab is refreshed once and the save retried (${shape})`, async () => {
   const originalFetch = globalThis.fetch;
   const originalWindow = globalThis.window;
   Object.defineProperty(globalThis, "window", { configurable: true, value: new EventTarget() });
@@ -207,7 +210,7 @@ test("a CSRF token made stale by another tab is refreshed once and the save retr
     const csrf = new Headers(init?.headers).get("x-csrf-token");
     requests.push({ url: String(url), csrf });
     if (String(url) === "/api/auth/csrf") return Response.json({ csrfToken: "fresh-token" });
-    if (csrf === "stale-token") return Response.json({ message: "Invalid CSRF token" }, { status: 401 });
+    if (csrf === "stale-token") return Response.json(refusal, { status: 401 });
     return Response.json({ ok: true });
   }) as typeof fetch;
   try {

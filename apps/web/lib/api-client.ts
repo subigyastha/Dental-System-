@@ -124,8 +124,10 @@ export function withSessionRequest(_session: unknown, init?: RequestInit) {
 async function isCsrfRefusal(response: Response) {
   if (response.status !== 401) return false;
   try {
-    const body = (await response.clone().json()) as { message?: unknown };
-    return body.message === "Invalid CSRF token" || body.message === "Missing CSRF token";
+    // v1 routes wrap errors as { error: { message } }; older routes use { message }.
+    const body = (await response.clone().json()) as { message?: unknown; error?: { message?: unknown } | string } | null;
+    const message = (typeof body?.error === "object" ? body.error?.message : undefined) ?? body?.message;
+    return message === "Invalid CSRF token" || message === "Missing CSRF token";
   } catch {
     return false;
   }
